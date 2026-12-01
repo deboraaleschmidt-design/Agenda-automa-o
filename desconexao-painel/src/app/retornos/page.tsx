@@ -4,14 +4,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AuthGate from "../../components/AuthGate";
 import PeriodoVisaoSelector from "../../components/PeriodoVisaoSelector";
 import { downloadCsv, rowsToCsv } from "../../lib/export-csv";
-import { labelPeriodo, ymFromBrDate, ymMatchesPeriodo } from "../../lib/periodo";
-import type { RetornoLinha, RetornosPayload } from "../../lib/retornos-parse";
+import { labelPeriodo, ymMatchesPeriodo } from "../../lib/periodo";
+import {
+  buildOfensorResumo,
+  formatFechamentoLabel,
+  mesOfRetorno,
+  type RetornoLinha,
+  type RetornosPayload,
+} from "../../lib/retornos-parse";
 
 const FALLBACK_MESES = ["2026-09", "2026-10", "2026-11"];
 
 function filterByMes(lines: RetornoLinha[], mes: string): RetornoLinha[] {
   return lines.filter((l) => {
-    const ym = ymFromBrDate(l.data_retorno);
+    const ym = mesOfRetorno(l);
     if (!ym) return mes.trim().toUpperCase() === "TOTAL";
     return ymMatchesPeriodo(ym, mes);
   });
@@ -63,13 +69,17 @@ function RetornosInner() {
 
   useEffect(() => {
     if (!ready) return;
+    void load(false);
+  }, [load, ready]);
+
+  useEffect(() => {
+    if (!ready) return;
     const url = new URL(window.location.href);
     if (url.searchParams.get("mes") !== mes) {
       url.searchParams.set("mes", mes);
       window.history.replaceState({}, "", url.toString());
     }
-    void load(true);
-  }, [load, mes, ready]);
+  }, [mes, ready]);
 
   const com = useMemo(
     () => filterByMes(data?.com_historico || [], mes),
@@ -78,6 +88,11 @@ function RetornosInner() {
   const sem = useMemo(
     () => filterByMes(data?.sem_historico || [], mes),
     [data, mes],
+  );
+  const filteredAll = useMemo(() => [...com, ...sem], [com, sem]);
+  const ofensor = useMemo(
+    () => buildOfensorResumo(filteredAll),
+    [filteredAll],
   );
   const isTotal = mes.trim().toUpperCase() === "TOTAL";
   const r = data?.resumo;
@@ -220,20 +235,29 @@ function RetornosInner() {
           <section className="painel-block" aria-labelledby="ofensor-title">
             <div className="painel-block-head">
               <h2 id="ofensor-title">Ofensor (resumo)</h2>
-              <span>fechamento · técnico do pai · quem atendeu</span>
+              <span>
+                {labelPeriodo(mes)} · {filteredAll.length} retornos · fechamento · técnico do pai · quem atendeu
+              </span>
             </div>
+            <p className="retornos-ofensor-note">
+              <strong>SEM HISTÓRICO TCI</strong>: retorno sem instalação concluída encontrada na base TCI (início em 22/09) antes do retorno — inclui instalações anteriores a 22/09 / outra credenciada ou OS ainda com status <em>iniciado</em> na base. Todos esses retornos foram atendidos pela equipe e entram na contagem de <em>Técnico que atendeu</em>.
+            </p>
             <div className="retornos-ofensor-grid">
               <OfensorTable
                 title="Fechamento do retorno"
-                rows={data?.ofensor_fechamento || []}
+                unitLabel="códigos"
+                rows={ofensor.ofensor_fechamento}
+                collapsible
               />
               <OfensorTable
                 title="Técnico do pai"
-                rows={data?.ofensor_pai || []}
+                unitLabel="itens"
+                rows={ofensor.ofensor_pai}
               />
               <OfensorTable
                 title="Técnico que atendeu"
-                rows={data?.ofensor_atendeu || []}
+                unitLabel="técnicos"
+                rows={ofensor.ofensor_atendeu}
               />
             </div>
           </section>
@@ -266,18 +290,41 @@ function RetornosInner() {
 
 function OfensorTable({
   title,
+  unitLabel,
   rows,
+  collapsible = false,
 }: {
   title: string;
+  unitLabel: string;
   rows: Array<{ label: string; retornos: number }>;
+  collapsible?: boolean;
 }) {
+  const [expanded, setExpanded] = useState(true);
+  const canToggle = collapsible && rows.length > 10;
+  const visibleRows = canToggle && !expanded ? rows.slice(0, 10) : rows;
+  const total = rows.reduce((acc, r) => acc + r.retornos, 0);
+
   return (
-    <div>
-      <div className="painel-block-head" style={{ marginTop: 0 }}>
-        <h2>{title}</h2>
+    <div className="retornos-ofensor-card">
+      <div className="retornos-ofensor-head">
+        <h3>{title}</h3>
+        <div className="retornos-ofensor-meta">
+          <span>
+            {rows.length} {unitLabel}
+          </span>
+          {canToggle ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? "Top 10" : `Ver todos (${rows.length})`}
+            </button>
+          ) : null}
+        </div>
       </div>
       <div className="table-wrap">
-        <table className="data compact">
+        <table className="data compact retornos-ofensor-table">
           <thead>
             <tr>
               <th>Item</th>
@@ -285,12 +332,12 @@ function OfensorTable({
             </tr>
           </thead>
           <tbody>
-            {rows.length === 0 ? (
+            {visibleRows.length === 0 ? (
               <tr>
-                <td colSpan={2}>—</td>
+                <td colSpan={2}>Nenhum retorno no período</td>
               </tr>
             ) : (
-              rows.map((r) => (
+              visibleRows.map((r) => (
                 <tr key={r.label}>
                   <td>{r.label}</td>
                   <td>{r.retornos}</td>
@@ -298,6 +345,19 @@ function OfensorTable({
               ))
             )}
           </tbody>
+          {rows.length > 0 ? (
+            <tfoot>
+              <tr>
+                <td>
+                  TOTAL
+                  {canToggle && !expanded
+                    ? ` (exibindo 10 de ${rows.length})`
+                    : ""}
+                </td>
+                <td>{total}</td>
+              </tr>
+            </tfoot>
+          ) : null}
         </table>
       </div>
     </div>
@@ -355,7 +415,7 @@ function DetalheBlock({
                   <td>{l.data_retorno}</td>
                   <td>{l.data_hora_atendimento}</td>
                   <td>{l.tecnico_atendeu}</td>
-                  <td>{l.fechamento}</td>
+                  <td>{formatFechamentoLabel(l.fechamento, l.motivo)}</td>
                   <td>{l.motivo || "—"}</td>
                   <td>{l.observacao || "—"}</td>
                 </tr>

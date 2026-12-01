@@ -1,5 +1,6 @@
 import {
   emptyRetornosPayload,
+  mesesFromRetornos,
   parseRetornosSheet,
   type RetornosPayload,
 } from "./retornos-parse";
@@ -17,17 +18,21 @@ export async function syncRetornos(): Promise<RetornosPayload> {
   try {
     const res = await auth.sheets.spreadsheets.values.batchGet({
       spreadsheetId: SPREADSHEET_D1_ID,
-      ranges: ["RETORNOS!A1:V250"],
+      ranges: ["RETORNOS!A1:V"],
       valueRenderOption: "FORMATTED_VALUE",
     });
     const rows = res.data.valueRanges?.[0]?.values || [];
     const parsed = parseRetornosSheet(rows);
+    const meses = mesesFromRetornos([
+      ...parsed.com_historico,
+      ...parsed.sem_historico,
+    ]);
     return {
       atualizado_em: new Date().toISOString(),
       fonte: "sheets",
       status: "ok",
       ...parsed,
-      meses_disponiveis: ["2026-09", "2026-10", "2026-11"],
+      meses_disponiveis: meses,
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
