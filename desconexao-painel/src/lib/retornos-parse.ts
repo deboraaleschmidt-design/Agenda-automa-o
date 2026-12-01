@@ -1,4 +1,8 @@
 import { num } from "./painel-parse";
+import { ymFromBrDate } from "./periodo";
+
+export const SEM_HISTORICO_PAI_LABEL =
+  "SEM HISTÓRICO TCI (sem pai concluído desde 22/09)";
 
 export type RetornoOfensorItem = {
   label: string;
@@ -80,25 +84,100 @@ function parseResumoLine(txt: string): RetornosPayload["resumo"] {
   };
 }
 
-function parseOfensorCol(
-  rows: unknown[][],
-  start: number,
-  end: number,
-  labelCol: number,
-  qtdCol: number,
-): RetornoOfensorItem[] {
-  const out: RetornoOfensorItem[] = [];
-  for (let i = start; i < end; i++) {
-    const label = cell(rows[i], labelCol);
-    if (!label) continue;
-    const u = fold(label);
-    if (u === "TOTAL" || u.startsWith("FECHAMENTO") || u.startsWith("TECNICO"))
-      continue;
-    const q = num(rows[i]?.[qtdCol]);
-    if (!q && !/SEM HIST/.test(u)) continue;
-    out.push({ label, retornos: q });
+function isDashOrEmpty(raw: string): boolean {
+  const s = raw.trim();
+  return !s || /^[-–—]+$/.test(s);
+}
+
+/** Garante fechamento sempre com descrição explícita (nunca número solto nem "—"). */
+export function formatFechamentoLabel(fechamento: string, motivo?: string): string {
+  const raw = String(fechamento || "")
+    .replace(/\u00a0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const mot = String(motivo || "")
+    .replace(/\u00a0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (isDashOrEmpty(raw)) {
+    return !isDashOrEmpty(mot)
+      ? `Sem código — sem descrição na base (${mot})`
+      : "Sem código — sem descrição na base";
   }
-  return out;
+
+  const onlyCode = raw.match(/^(\d+)\s*[-–—:]?\s*$/);
+  if (onlyCode) {
+    return `${onlyCode[1]} — sem descrição na base`;
+  }
+
+  return raw;
+}
+
+export function formatTecnicoPaiLabel(line: Pick<RetornoLinha, "grupo" | "tecnico_pai">): string {
+  if (line.grupo === "SEM HISTÓRICO TCI" || isDashOrEmpty(line.tecnico_pai)) {
+    return SEM_HISTORICO_PAI_LABEL;
+  }
+  return line.tecnico_pai.trim();
+}
+
+export function formatTecnicoAtendeuLabel(
+  line: Pick<RetornoLinha, "tecnico_atendeu">,
+): string {
+  if (isDashOrEmpty(line.tecnico_atendeu)) {
+    return "Não informado na base";
+  }
+  return line.tecnico_atendeu.trim();
+}
+
+/** Mês de competência do retorno = data de atendimento (bate SET/OUT/NOV da planilha), fallback abertura. */
+export function mesOfRetorno(
+  line: Pick<RetornoLinha, "data_hora_atendimento" | "data_retorno">,
+): string | null {
+  return ymFromBrDate(line.data_hora_atendimento) || ymFromBrDate(line.data_retorno);
+}
+
+export function mesesFromRetornos(lines: RetornoLinha[]): string[] {
+  const set = new Set<string>();
+  for (const l of lines) {
+    const ym = mesOfRetorno(l);
+    if (ym) set.add(ym);
+  }
+  return set.size > 0 ? [...set].sort() : ["2026-09", "2026-10", "2026-11"];
+}
+
+function mapToSortedItems(counts: Map<string, number>): RetornoOfensorItem[] {
+  return [...counts.entries()]
+    .map(([label, retornos]) => ({ label, retornos }))
+    .sort((a, b) => b.retornos - a.retornos || a.label.localeCompare(b.label, "pt-BR"));
+}
+
+/** Agrega o quadro OFENSOR (resumo) diretamente das linhas filtradas (sem "Outros" agrupado nem vazamentos). */
+export function buildOfensorResumo(lines: RetornoLinha[]): {
+  ofensor_fechamento: RetornoOfensorItem[];
+  ofensor_pai: RetornoOfensorItem[];
+  ofensor_atendeu: RetornoOfensorItem[];
+} {
+  const fechMap = new Map<string, number>();
+  const paiMap = new Map<string, number>();
+  const atendMap = new Map<string, number>();
+
+  for (const l of lines) {
+    const f = formatFechamentoLabel(l.fechamento, l.motivo);
+    fechMap.set(f, (fechMap.get(f) || 0) + 1);
+
+    const p = formatTecnicoPaiLabel(l);
+    paiMap.set(p, (paiMap.get(p) || 0) + 1);
+
+    const a = formatTecnicoAtendeuLabel(l);
+    atendMap.set(a, (atendMap.get(a) || 0) + 1);
+  }
+
+  return {
+    ofensor_fechamento: mapToSortedItems(fechMap),
+    ofensor_pai: mapToSortedItems(paiMap),
+    ofensor_atendeu: mapToSortedItems(atendMap),
+  };
 }
 
 function parseLinha(row: unknown[]): RetornoLinha | null {
@@ -134,14 +213,6 @@ export function parseRetornosSheet(rows: unknown[][]): Omit<
   const periodo_nota = cell(rows[1], 0) || "";
   const resumo = parseResumoLine(cell(rows[2], 0) || "");
 
-  // Bloco OFENSOR: cols D–E fechamento, I–J pai, M–N atendeu (aprox. row 5+)
-  let ofensorStart = 4;
-  for (let i = 0; i < Math.min(rows.length, 30); i++) {
-    if (fold(cell(rows[i], 0)).includes("OFENSOR")) {
-      ofensorStart = i + 2;
-      break;
-    }
-  }
   let headerIdx = -1;
   for (let i = 0; i < rows.length; i++) {
     if (fold(cell(rows[i], 0)) === "CONTRATO" && fold(cell(rows[i], 1)).includes("RETORNO")) {
@@ -149,10 +220,6 @@ export function parseRetornosSheet(rows: unknown[][]): Omit<
       break;
     }
   }
-  const ofensorEnd = headerIdx > 0 ? headerIdx : ofensorStart + 20;
-  const ofensor_fechamento = parseOfensorCol(rows, ofensorStart, ofensorEnd, 3, 5);
-  const ofensor_pai = parseOfensorCol(rows, ofensorStart, ofensorEnd, 8, 9);
-  const ofensor_atendeu = parseOfensorCol(rows, ofensorStart, ofensorEnd, 12, 13);
 
   const com_historico: RetornoLinha[] = [];
   const sem_historico: RetornoLinha[] = [];
@@ -168,6 +235,11 @@ export function parseRetornosSheet(rows: unknown[][]): Omit<
       else com_historico.push(line);
     }
   }
+
+  const { ofensor_fechamento, ofensor_pai, ofensor_atendeu } = buildOfensorResumo([
+    ...com_historico,
+    ...sem_historico,
+  ]);
 
   return {
     titulo,
