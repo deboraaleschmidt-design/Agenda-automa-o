@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  detectMesFromText,
+  parseArquivoRows,
+  resolveMesSource,
+  type ArquivoContext,
+} from "../src/lib/arquivo-sync";
+import {
+  extractMesesFromHistCards,
+  filterCardMes,
+  parseHistoricoTecnico,
+} from "../src/lib/hist-tecnico-parse";
+import { buildIatFromBase } from "../src/lib/iat-base-engine";
+import { parseIatSheet } from "../src/lib/iat-parse";
+import { parseDesconexaoFechado } from "../src/lib/painel-parse";
+import {
+  daysInMonth,
+  monthDaysWithWeekday,
+  normalizeMesParam,
+  unionMeses,
+} from "../src/lib/periodo";
+import {
+  compareAmAx,
+  parsePgmAmAxRows,
+  parsePgmDatasA3,
+  parsePgmLiveSheet,
+  summarizeAmAx,
+} from "../src/lib/pgm-parse";
+import {
+  mesesFromRetornos,
+  parseRetornosSheet,
+} from "../src/lib/retornos-parse";
+
+test("periodo: normalizeMesParam, daysInMonth (28-31) e monthDaysWithWeekday", () => {
+  assert.equal(normalizeMesParam("202611"), "2026-11");
+  assert.equal(normalizeMesParam("2026-11"), "2026-11");
+  assert.equal(normalizeMesParam(" atual "), "ATUAL");
+  assert.equal(normalizeMesParam("total"), "TOTAL");
+  assert.equal(normalizeMesParam("2026"), "2026");
+
+  assert.equal(daysInMonth(2026, 2), 28);
+  assert.equal(daysInMonth(2024, 2), 29);
+  assert.equal(daysInMonth(2026, 11), 30);
+  assert.equal(daysInMonth(2026, 12), 31);
+
+  const nov = monthDaysWithWeekday(2026, 11);
+  assert.equal(nov.length, 30);
+  assert.equal(nov[0].dia, 1);
+  assert.equal(nov[0].weekday, "DOM");
+
+  const fev = monthDaysWithWeekday(2026, 2);
+  assert.equal(fev.length, 28);
+  assert.deepEqual(
+    unionMeses(["202611", "2026-09"], ["2026-11", "2026-12"]),
+    ["2026-09", "2026-11", "2026-12"],
+  );
+});
+
+test("arquivo-sync: VERIFICADO=SIM, última linha vence e nunca ID hardcoded", () => {
+  const rows = [
+    ["MES", "ARQUIVO", "NOME DO ARQUIVO", "VERIFICADO", "ID DO ARQUIVO", "OBS"],
+    [
+      "202610",
+      "https://docs.google.com/spreadsheets/d/id_out_antigo_1234567890/edit",
+      "OUTUBRO ANTIGO",
+      "SIM",
+      "id_out_antigo_1234567890",
+      "antigo",
+    ],
+    [
+      "202610",
+      "https://docs.google.com/spreadsheets/d/id_out_novo_1234567890/edit",
+      "OUTUBRO FINAL",
+      "SIM",
+      "",
+      "substituiu",
+    ],
+    [
+      "202611",
+      "https://docs.google.com/spreadsheets/d/id_nov_naoverif_12345/edit",
+      "NOVEMBRO RASCUNHO",
+      "NÃO",
+      "id_nov_naoverif_12345",
+      "pendente",
+    ],
+    [
+      "2026-09",
+      "https://docs.google.com/spreadsheets/d/id_set_ok_12345678901/edit",
+      "SETEMBRO",
+      "sim",
+      "id_set_ok_12345678901",
+      "",
+    ],
+  ];
+
+  const { allByMes, fechados } = parseArquivoRows(rows);
+  assert.equal(allByMes.size, 3);
+  assert.equal(fechados.size, 2);
+  assert.equal(fechados.get("2026-10")?.id, "id_out_novo_1234567890");
+  assert.equal(fechados.get("2026-10")?.nome, "OUTUBRO FINAL");
+  assert.equal(fechados.get("2026-09")?.id, "id_set_ok_12345678901");
+  assert.equal(fechados.has("2026-11"), false);
+
+  assert.equal(detectMesFromText("DEZEMBRO 2026 · AO VIVO"), "2026-12");
+  assert.equal(detectMesFromText("NOVEMBRO/2026"), "2026-11");
+
+  const ctx: ArquivoContext = {
+    mesTrabalho: "2026-12",
+    fechados,
+    pgmMeses: ["2026-10", "2026-11"],
+    mesesDisponiveis: ["2026-09", "2026-10", "2026-11", "2026-12"],
+  };
+  const srcOut = resolveMesSource(ctx, "202610");
+  assert.equal(srcOut.kind, "fechado");
+  assert.equal(srcOut.spreadsheetId, "id_out_novo_1234567890");
+  const srcAtual = resolveMesSource(ctx, "ATUAL");
+  assert.equal(srcAtual.kind, "trabalho");
+  assert.equal(srcAtual.mes, "2026-12");
+});
+
+test("pgm-parse: grade ao vivo 30 dias, datas A3, AM:AX e conferência com aviso conferir", () => {
+  const days = Array.from({ length: 30 }, (_, i) => String(i + 1));
+  const wds = Array.from({ length: 30 }, (_, i) =>
+    ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"][i % 7],
+  );
+  const vals = Array.from({ length: 30 }, (_, i) => (i === 0 ? "2" : "0"));
+  const liveRows = [
+    ["PGM IAT — PAGAMENTO PJ · NOVEMBRO 2026"],
+    ["Regra: 1ª Q dias 01–15 · 2ª Q dias 16–30"],
+    ["PAGAMENTO PJ · 1ª quinzena (01–15): pago em 20/11 · 2ª quinzena (16–30): pago em 05/12"],
+    ["VALOR POR INSTALAÇÃO (R$)", "R$ 35,00"],
+    ["TIPOS (LPU): INSTALAÇÃO"],
+    [],
+    ["QUANTIDADE DE INSTALAÇÕES POR DIA"],
+    ["", ...wds, ""],
+    ["TÉCNICO", ...days, "TOTAL"],
+    ["JOÃO", ...vals, "2"],
+    ["TOTAL", ...vals, "2"],
+  ];
+
+  const live = parsePgmLiveSheet(liveRows);
+  assert.equal(live.valor_unitario, 35);
+  assert.equal(live.blocos.length, 1);
+  assert.equal(live.blocos[0].diasHeader.length, 31); // 30 dias + TOTAL
+  assert.equal(live.blocos[0].diasSemana.length, 31);
+  assert.deepEqual(parsePgmDatasA3(live.datas_pagamento), {
+    q1PagoEm: "pago em 20/11",
+    q2PagoEm: "pago em 05/12",
+  });
+
+  const amAxTeste = parsePgmAmAxRows([
+    [
+      "MES",
+      "TECNICO",
+      "VINCULO",
+      "BASE / AREA",
+      "DATA",
+      "QUINZENA",
+      "QTD",
+      "UNITARIO",
+      "VALOR",
+      "ACUMULADO",
+      "FONTE",
+      "ATUALIZADO EM",
+    ],
+    [
+      "202611",
+      "JOÃO",
+      "PJ",
+      "LESTE",
+      "05/11/2026",
+      "1ª",
+      "2",
+      "R$ 35,00",
+      "R$ 70,00",
+      "R$ 70,00",
+      "PGM IAT",
+      "2026-11-30",
+    ],
+  ]);
+  const sum = summarizeAmAx(amAxTeste);
+  assert.equal(sum.totais.total_qtd, 2);
+  assert.equal(sum.totais.total_valor, 70);
+
+  const okConf = compareAmAx(amAxTeste, amAxTeste, "2026-11");
+  assert.equal(okConf.status, "ok");
+
+  const amAxFechadoDiv = [
+    { ...amAxTeste[0], qtd: 3, valor: 105 },
+  ];
+  const divConf = compareAmAx(amAxTeste, amAxFechadoDiv, "2026-11");
+  assert.equal(divConf.status, "conferir");
+  assert.match(divConf.mensagem, /conferir/i);
+  assert.equal(divConf.valor_teste, 70);
+  assert.equal(divConf.valor_fechado, 105);
+});
+
+test("hist-tecnico-parse: suporta todos os 12 meses (incl. DEZEMBRO), sem preço e filtro", () => {
+  const rows: unknown[][] = [
+    ["HISTÓRICO TÉCNICO"],
+    ["PERÍODO: SETEMBRO A DEZEMBRO 2026"],
+    [],
+    [],
+    [],
+    ["CARLOS", "", "", "PJ"],
+    ["PERÍODO: 10 atividades · 10 tarefas", "", "", ""],
+    ["DEZEMBRO (3 visitas)", "", "", ""],
+    ["INSTALAÇÃO FIBRA", "3", "R$ 50,00", "R$ 150,00"],
+    ["ATIVIDADE NOVA", "2", "sem preço", "sem preço"],
+    ["SUBTOTAL DEZEMBRO", "5", "", "R$ 150,00"],
+    ["TOTAL DO PERÍODO", "5", "", "R$ 150,00"],
+  ];
+
+  const parsed = parseHistoricoTecnico(rows);
+  assert.equal(parsed.cards.length, 1);
+  assert.equal(parsed.cards[0].tecnico, "CARLOS");
+  assert.equal(parsed.cards[0].vinculo, "PJ");
+  assert.equal(parsed.cards[0].meses[0].chave, "DEZ");
+  assert.equal(parsed.cards[0].meses[0].linhas[1].sem_preco, true);
+
+  const meses = extractMesesFromHistCards(parsed.cards, parsed.periodo_nota);
+  assert.deepEqual(meses, ["2026-12"]);
+
+  const filt = filterCardMes(parsed.cards[0], "202612");
+  assert.equal(filt.meses.length, 1);
+  const filtVazio = filterCardMes(parsed.cards[0], "2026-11");
+  assert.equal(filtVazio.meses.length, 0);
+});
+
+test("painel-parse: parseDesconexaoFechado lê cabeçalho com dias da semana, só nome e totais", () => {
+  const days = Array.from({ length: 30 }, (_, i) => String(i + 1));
+  const wds = Array.from({ length: 30 }, () => "Seg");
+  const gVals = Array.from({ length: 30 }, (_, i) => (i === 0 ? "4" : "0"));
+  const rows: unknown[][] = [
+    ["DESCONEXÃO · NOVEMBRO 2026"],
+    ["", ...wds, ""],
+    ["TÉCNICO", ...days, "TOTAL"],
+    ["GUILHERME DE SOUZA (Z698465)", ...gVals, "4"],
+    ["TOTAL", ...gVals, "4"],
+  ];
+
+  const out = parseDesconexaoFechado(rows, "202611");
+  assert.equal(out.recolhidos, 4);
+  assert.equal(out.colunas.length, 1);
+  assert.equal(out.colunas[0].nome, "Guilherme De Souza");
+  assert.equal(out.dias.length, 1);
+  assert.equal(out.dias_semana[0], "Seg");
+  assert.equal(out.ranking[0].volume, 4);
+});
+
+test("iat-base-engine & iat-parse: grade de fevereiro com 28 dias reais e cabeçalho semanal", () => {
+  const baseRows: unknown[][] = [
+    ["DATA", "LOGIN", "QUEM", "STATUS", "TIPO"],
+    ["05/02/2026", "L01", "MARCOS", "CONCLUIDO", "INSTALAÇÃO"],
+  ];
+  const equipeRows: unknown[][] = [
+    ["LOGIN", "NOME", "BASE", "VINCULO"],
+    ["L01", "MARCOS", "CANOAS", "PJ"],
+  ];
+  const iat = buildIatFromBase({
+    baseRows,
+    equipeRows,
+    mes: "202602",
+  });
+  assert.equal(iat.mes, "2026-02");
+  assert.equal(iat.blocos.length > 0, true);
+  assert.equal(iat.blocos[0].diasHeader.length, 28);
+  assert.equal(iat.blocos[0].diasSemanaHeader?.length, 28);
+  assert.equal(iat.blocos[0].diasSemanaHeader?.[0], "DOM");
+
+  const parsedIat = parseIatSheet([
+    ["IAT — NOVEMBRO 2026"],
+    ["PRODUTIVAS · CANOAS"],
+    ["", "Dom", "Seg", "Ter"],
+    ["TÉCNICO", "1", "2", "3", "TOTAL"],
+    ["MARCOS", "1", "0", "0", "1"],
+  ]);
+  assert.equal(parsedIat.blocos.length, 1);
+  assert.equal(parsedIat.blocos[0].diasHeader.length, 3);
+  assert.deepEqual(parsedIat.blocos[0].diasSemanaHeader, ["Dom", "Seg", "Ter"]);
+});
+
+test("retornos-parse: acumulado e meses_disponiveis dinâmicos", () => {
+  const rows: unknown[][] = [
+    ["RETORNOS ACUMULADOS"],
+    ["PERÍODO: SETEMBRO A DEZEMBRO 2026"],
+    ["Total: 2 retornos · 2 contratos"],
+    ["CONTRATO", "N_RETORNO", "DATA_PAI", "TECNICO_PAI", "COD", "FECH_PAI", "DATA_RET", "DATA_HORA", "TEC_ATENDEU", "FECH", "MOTIVO", "", "OBS", "", "", "", "", "", "", "", "", "GRUPO"],
+    ["123456", "1", "10/11/2026", "ANA", "", "", "12/11/2026", "", "ANA", "OK", "SINAL", "", "", "", "", "", "", "", "", "", "", "COM HISTÓRICO"],
+    ["654321", "1", "01/12/2026", "ANA", "", "", "02/12/2026", "", "ANA", "OK", "SINAL", "", "", "", "", "", "", "", "", "", "", "SEM HISTÓRICO TCI"],
+  ];
+  const r = parseRetornosSheet(rows);
+  assert.equal(r.com_historico.length, 1);
+  assert.equal(r.sem_historico.length, 1);
+  const meses = mesesFromRetornos([...r.com_historico, ...r.sem_historico]);
+  assert.deepEqual(meses, ["2026-11", "2026-12"]);
+});

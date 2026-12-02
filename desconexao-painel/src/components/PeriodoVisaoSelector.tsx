@@ -8,34 +8,40 @@ import {
   isTotal,
   mesBtnShort,
   mesesNoAno,
+  normalizeMesParam,
   parsePeriodo,
 } from "../lib/periodo";
 
 type Props = {
   value: string;
-  /** YYYY-MM (e opcionalmente anos) disponíveis na fonte. */
+  /** YYYY-MM (e opcionalmente anos) disponíveis na fonte (dinâmico via ARQUIVO + base). */
   mesesDisponiveis?: string[];
-  /** Fallback de YYYY-MM se a API ainda não trouxe lista. */
-  fallbackMeses?: string[];
   onChange: (periodo: string) => void;
   /** Se true, com Ano=TOTAL os meses ficam só TOTAL. */
   disableMesWhenAnoTotal?: boolean;
 };
 
 /**
- * Seletor Ano + Mês + TOTAL — visual azul didático (mes-visao).
- * value = TOTAL | YYYY | YYYY-MM.
+ * Seletor Ano + Mês + TOTAL — 100% dinâmico a partir de mesesDisponiveis.
+ * Aceita TOTAL | ATUAL | YYYY | YYYY-MM | YYYYMM.
  */
 export default function PeriodoVisaoSelector({
   value,
   mesesDisponiveis = [],
-  fallbackMeses = [],
   onChange,
   disableMesWhenAnoTotal = true,
 }: Props) {
-  const fonte =
-    mesesDisponiveis.length > 0 ? mesesDisponiveis : fallbackMeses;
-  const parsed = parsePeriodo(value);
+  const norm = normalizeMesParam(value || "TOTAL");
+  const effectiveValue = norm === "ATUAL" ? "TOTAL" : norm;
+  const parsed = parsePeriodo(effectiveValue);
+
+  // Garante que o mês atualmente selecionado apareça nas opções mesmo antes do fetch terminar.
+  const fonteSet = new Set(mesesDisponiveis);
+  if (parsed.kind === "mes" && parsed.ano && parsed.mesNum) {
+    fonteSet.add(buildPeriodo(parsed.ano, parsed.mesNum));
+  }
+  const fonte = [...fonteSet].sort();
+
   const anoAtivo =
     parsed.kind === "total" ? "TOTAL" : parsed.ano || "TOTAL";
   const mesAtivo: number | "TOTAL" =
@@ -43,23 +49,16 @@ export default function PeriodoVisaoSelector({
 
   const anos = ["TOTAL", ...anosFromMeses(fonte)];
   const meses =
-    anoAtivo === "TOTAL"
-      ? []
-      : (() => {
-          const list = mesesNoAno(fonte, anoAtivo);
-          // Se ainda não há dados do ano, oferece 1–12 para navegação.
-          return list.length ? list : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-        })();
+    anoAtivo === "TOTAL" ? [] : mesesNoAno(fonte, anoAtivo);
 
   const setAno = (ano: string) => {
     if (ano === "TOTAL") {
       onChange("TOTAL");
       return;
     }
-    // Mantém mês se existir no novo ano; senão TOTAL do ano.
     if (mesAtivo !== "TOTAL" && typeof mesAtivo === "number") {
       const ym = buildPeriodo(ano, mesAtivo);
-      const still = fonte.includes(ym) || !fonte.length;
+      const still = fonte.includes(ym);
       onChange(still ? ym : ano);
       return;
     }
@@ -84,8 +83,8 @@ export default function PeriodoVisaoSelector({
           {anos.map((a) => {
             const active =
               a === "TOTAL"
-                ? isTotal(value)
-                : anoAtivo === a && !isTotal(value);
+                ? isTotal(effectiveValue)
+                : anoAtivo === a && !isTotal(effectiveValue);
             return (
               <button
                 key={`ano-${a}`}
@@ -109,9 +108,11 @@ export default function PeriodoVisaoSelector({
         >
           <button
             type="button"
-            className={`mes-visao-btn${mesAtivo === "TOTAL" || isTotal(value) || isAnoOnly(value) ? " is-active" : ""}`}
+            className={`mes-visao-btn${mesAtivo === "TOTAL" || isTotal(effectiveValue) || isAnoOnly(effectiveValue) ? " is-active" : ""}`}
             aria-pressed={
-              mesAtivo === "TOTAL" || isTotal(value) || isAnoOnly(value)
+              mesAtivo === "TOTAL" ||
+              isTotal(effectiveValue) ||
+              isAnoOnly(effectiveValue)
             }
             disabled={mesDisabled}
             onClick={() => setMes("TOTAL")}
@@ -119,7 +120,7 @@ export default function PeriodoVisaoSelector({
             TOTAL
           </button>
           {meses.map((m) => {
-            const active = isMesYm(value) && mesAtivo === m;
+            const active = isMesYm(effectiveValue) && mesAtivo === m;
             return (
               <button
                 key={`m-${m}`}

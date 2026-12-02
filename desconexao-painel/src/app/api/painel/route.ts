@@ -1,5 +1,6 @@
 import { requirePainelToken } from "../../../lib/auth";
 import { sql } from "../../../lib/db";
+import { normalizeMesParam } from "../../../lib/periodo";
 import { clientKey, rateLimit } from "../../../lib/rate-limit";
 import { ensureSeed } from "../../../lib/seed";
 import { isMesOrTotal } from "../../../lib/painel-parse";
@@ -15,27 +16,23 @@ export const dynamic = "force-dynamic";
 
 const STALE_MS = 2 * 60 * 1000;
 
-function currentMes(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
-
 export async function GET(request: Request) {
   const denied = requirePainelToken(request);
   if (denied) return denied;
 
   const url = new URL(request.url);
-  const rawMes = url.searchParams.get("mes")?.trim() || currentMes();
-  if (!isMesOrTotal(rawMes)) {
+  const rawMes = normalizeMesParam(
+    url.searchParams.get("mes")?.trim() || "ATUAL",
+  );
+  if (rawMes !== "ATUAL" && !isMesOrTotal(rawMes)) {
     return Response.json(
       {
         error: "bad_request",
-        message: "Parâmetro mes inválido. Use YYYY-MM ou TOTAL.",
+        message: "Parâmetro mes inválido. Use YYYY-MM, YYYYMM, ATUAL ou TOTAL.",
       },
       { status: 400 },
     );
   }
-  const mes = rawMes;
   const setor = url.searchParams.get("setor")?.trim() || SETOR_DESCONEXAO;
   if (setor !== SETOR_DESCONEXAO) {
     return Response.json(
@@ -45,9 +42,27 @@ export async function GET(request: Request) {
   }
 
   const forceRefresh = url.searchParams.get("refresh") === "1";
+
+  // Quando mes=ATUAL, resolve pelo mês de trabalho (syncPainelSnapshot usa ARQUIVO).
+  if (rawMes === "ATUAL" || forceRefresh) {
+    const limited = rateLimit(
+      `autosync:${clientKey(request)}`,
+      20,
+      5 * 60 * 1000,
+    );
+    if (!limited || rawMes === "ATUAL") {
+      const result = await syncPainelSnapshot(rawMes, forceRefresh);
+      return Response.json({
+        ...result.payload,
+        por_tipo_servico: result.payload.por_tipo_servico || [],
+      });
+    }
+  }
+
+  const mes = rawMes;
   await ensureSeed(mes);
 
-  let rows = await sql<{
+  const rows = await sql<{
     payload: PainelPayload;
     atualizado_em: string;
     fonte: string;
@@ -72,17 +87,18 @@ export async function GET(request: Request) {
     !payload ||
     payload.fonte === "fixture" ||
     payload.status === "aguardando_credencial_sheets" ||
+    !payload.meses_disponiveis ||
     !Number.isFinite(updatedAt) ||
     Date.now() - updatedAt > STALE_MS;
 
-  if (forceRefresh || stale) {
+  if (stale) {
     const limited = rateLimit(
       `autosync:${clientKey(request)}`,
       20,
       5 * 60 * 1000,
     );
     if (!limited) {
-      const result = await syncPainelSnapshot(mes);
+      const result = await syncPainelSnapshot(mes, false);
       payload = result.payload;
     }
   }

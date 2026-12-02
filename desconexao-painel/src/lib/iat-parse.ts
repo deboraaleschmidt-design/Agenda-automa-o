@@ -12,6 +12,7 @@ export type IatBlock = {
   base: "CANOAS" | "PORTO ALEGRE";
   kind: "produtivas" | "improdutivas";
   diasHeader: number[];
+  diasSemanaHeader?: string[];
   tecnicos: IatTechRow[];
 };
 
@@ -147,6 +148,10 @@ export type IatPayload = {
   meses_disponiveis: string[];
   mes: string;
   mes_aba: string | null;
+  mes_trabalho?: string | null;
+  fonte_planilha?: "trabalho" | "fechado";
+  fechado_link?: string | null;
+  fechado_nome?: string | null;
   blocos: IatBlock[];
   resumo: Array<{
     base: string;
@@ -199,11 +204,16 @@ function parseTechBlock(
 ): { block: IatBlock; next: number } {
   let i = start;
   let diasHeader: number[] = [];
+  let diasSemanaHeader: string[] = [];
   while (
     i < rows.length &&
     !upper(rows[i], 0).startsWith("TÉCNICO") &&
     upper(rows[i], 0) !== "TECNICO"
   ) {
+    const tokens = (rows[i] || []).slice(1, 10).map((c) => upper([c], 0)).filter(Boolean);
+    if (tokens.length >= 3 && tokens.some((t) => ["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "SAB"].includes(t))) {
+      diasSemanaHeader = (rows[i] || []).slice(1).map((c) => cell([c], 0));
+    }
     i += 1;
     if (i - start > 4) break;
   }
@@ -215,6 +225,9 @@ function parseTechBlock(
       .slice(1)
       .map((v) => num(v))
       .filter((n) => n >= 1 && n <= 31);
+    if (diasSemanaHeader.length > diasHeader.length) {
+      diasSemanaHeader = diasSemanaHeader.slice(0, diasHeader.length);
+    }
     i += 1;
   }
   const tecnicos: IatTechRow[] = [];
@@ -227,7 +240,8 @@ function parseTechBlock(
       break;
     }
     const row = rows[i] || [];
-    const dias = row.slice(1, 1 + Math.max(diasHeader.length, 31)).map((v) => num(v));
+    const colLen = diasHeader.length || 31;
+    const dias = row.slice(1, 1 + colLen).map((v) => num(v));
     let total = 0;
     // Prefer explicit TOTAL column after days (often col 32 with blank before)
     for (let c = row.length - 1; c >= 1; c--) {
@@ -241,7 +255,13 @@ function parseTechBlock(
     tecnicos.push({ tecnico: nome, dias, total });
   }
   return {
-    block: { base, kind, diasHeader, tecnicos },
+    block: {
+      base,
+      kind,
+      diasHeader,
+      diasSemanaHeader: diasSemanaHeader.length ? diasSemanaHeader : undefined,
+      tecnicos,
+    },
     next: i,
   };
 }

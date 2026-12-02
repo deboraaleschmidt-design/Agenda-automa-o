@@ -40,10 +40,16 @@ export type PainelPayload = {
     colunas: GradeColuna[];
     /** rows: [dayNumber, ...counts per column] */
     dias: number[][];
+    /** Cabeçalho de dias da semana alinhado com `dias` (quando mês concreto). */
+    dias_semana?: string[];
     /** TOT por técnico (coluna TOT da grade PAINEL, se houver). */
     totais: number[];
-    fonte_grade?: "painel" | "respostas" | "none";
+    fonte_grade?: "painel" | "respostas" | "fechado" | "none";
   };
+  meses_disponiveis?: string[];
+  fonte_planilha?: "trabalho" | "fechado";
+  fechado_link?: string | null;
+  fechado_nome?: string | null;
   ranking_tecnicos: RankingTecnico[];
   por_cidade_mes: Array<{
     cidade: string;

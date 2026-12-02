@@ -2,6 +2,7 @@
  * Contagens Neutra a partir de BASE NEUTRA + EQUIPE NEUTRA (só leitura).
  * Regras: pedido 17/11/2026 + aba NEUTRA (validação).
  */
+import { normalizeMesParam } from "./periodo";
 import {
   formatTempoMedio,
   type NeutraEquipeRow,
@@ -621,7 +622,7 @@ export function buildNeutraFromBase(opts: {
   equipeRows: unknown[][];
   mes?: string;
 }): NeutraPayload {
-  const mesReq = opts.mes?.trim() || "TOTAL";
+  const mesReq = normalizeMesParam(opts.mes || "TOTAL");
   const equipe = parseEquipeNeutra(opts.equipeRows);
   const { regs: all, avisos } = parseBaseNeutraRegs(opts.baseRows, equipe);
   const meses = listMesesNeutra(all);

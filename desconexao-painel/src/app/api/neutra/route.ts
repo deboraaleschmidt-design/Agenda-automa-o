@@ -1,5 +1,6 @@
 import { requirePainelToken } from "../../../lib/auth";
 import { cacheGet, cacheSet, CACHE_TTL_MS } from "../../../lib/memory-cache";
+import { normalizeMesParam } from "../../../lib/periodo";
 import { clientKey, rateLimit } from "../../../lib/rate-limit";
 import type { NeutraPayload } from "../../../lib/neutra-parse";
 import { syncNeutra } from "../../../lib/neutra-sync";
@@ -11,7 +12,7 @@ export async function GET(request: Request) {
   const denied = requirePainelToken(request);
   if (denied) return denied;
   const url = new URL(request.url);
-  const mes = url.searchParams.get("mes")?.trim() || "TOTAL";
+  const mes = normalizeMesParam(url.searchParams.get("mes")?.trim() || "ATUAL");
   const refresh = url.searchParams.get("refresh") === "1";
   const cacheKey = `neutra:${mes}`;
 
@@ -27,7 +28,7 @@ export async function GET(request: Request) {
     if (limited) return limited;
   }
 
-  const payload = await syncNeutra(mes);
+  const payload = await syncNeutra(mes, refresh);
   if (payload.fonte === "sheets" && payload.status === "ok") {
     cacheSet(cacheKey, payload, CACHE_TTL_MS);
   }

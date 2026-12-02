@@ -1,16 +1,26 @@
 import { google } from "googleapis";
+import {
+  currentCalMes,
+  getArquivoContext,
+  humanizeFechadoError,
+  resolveMesSource,
+  type ArquivoContext,
+  type ArquivoEntry,
+} from "./arquivo-sync";
 import { sql } from "./db";
 import { buildFixturePayload } from "./fixture";
 import {
   buildRankingFromGrade,
   isMesOrTotal,
   parseCidadesFromPainel,
+  parseDesconexaoFechado,
   parsePainelMeta,
   parseRankingFromDesconexaoD1,
   resolveGradeForMes,
   resolveKpisForMes,
   resolveTiposForMes,
 } from "./painel-parse";
+import { monthDaysWithWeekday, normalizeMesParam } from "./periodo";
 import {
   inspectServiceAccountJson,
   readServiceAccountJsonEnv,
@@ -30,35 +40,103 @@ type SyncResult = {
   usedFixture: boolean;
 };
 
-export async function syncPainelSnapshot(mes: string): Promise<SyncResult> {
-  if (!isMesOrTotal(mes)) {
-    const payload = buildFixturePayload(
-      `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`,
-      "Mês inválido. Use YYYY-MM ou TOTAL.",
-    );
+export async function syncPainelSnapshot(
+  rawMes: string,
+  refresh = false,
+): Promise<SyncResult> {
+  const norm = normalizeMesParam(rawMes);
+  const inspected = inspectServiceAccountJson(readServiceAccountJsonEnv());
+  if (!inspected.ok || !inspected.parsed) {
+    const mesFallback =
+      norm === "ATUAL"
+        ? `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`
+        : norm;
+    const payload = buildFixturePayload(mesFallback, inspected.reason);
     await upsertSnapshot(payload);
     return { payload, usedFixture: true };
   }
 
-  const inspected = inspectServiceAccountJson(readServiceAccountJsonEnv());
-  if (!inspected.ok || !inspected.parsed) {
-    const payload = buildFixturePayload(mes, inspected.reason);
-    await upsertSnapshot(payload);
+  const key = inspected.parsed.private_key.replace(/\\n/g, "\n");
+  const auth = new google.auth.JWT({
+    email: inspected.parsed.client_email,
+    key,
+    scopes: [
+      "https://www.googleapis.com/auth/spreadsheets.readonly",
+      "https://www.googleapis.com/auth/drive.readonly",
+    ],
+  });
+  const sheets = google.sheets({ version: "v4", auth });
+  const ctx = await getArquivoContext(sheets, refresh);
+  const source = resolveMesSource(ctx, norm);
+  const mes = source.mes;
+
+  if (mes !== "TOTAL" && !isMesOrTotal(mes)) {
+    const payload = buildFixturePayload(
+      ctx.mesTrabalho || currentCalMes(),
+      "Mês inválido. Use YYYY-MM, YYYYMM ou TOTAL.",
+    );
+    payload.meses_disponiveis = ctx.mesesDisponiveis;
     return { payload, usedFixture: true };
+  }
+
+  if (source.kind === "fechado" && source.fechado) {
+    try {
+      const payload = await readFromFechado(sheets, mes, ctx, source.fechado);
+      await upsertSnapshot(payload);
+      return { payload, usedFixture: false };
+    } catch (error) {
+      const errMsg = humanizeFechadoError(
+        error,
+        source.fechado,
+        inspected.parsed.client_email,
+      );
+      const payload: PainelPayload = {
+        ...buildFixturePayload(mes, errMsg),
+        fonte_planilha: "fechado",
+        fechado_link: source.fechado.link || null,
+        fechado_nome: source.fechado.nome || null,
+        meses_disponiveis: ctx.mesesDisponiveis,
+        kpis: {
+          recolhidos: 0,
+          entregues: 0,
+          em_processo: 0,
+          pct_entregue: 0,
+          escopo: "mes",
+          fonte_mes: "none",
+        },
+        grade_tecnicos: {
+          colunas: [],
+          dias: [],
+          totais: [],
+          fonte_grade: "none",
+        },
+        ranking_tecnicos: [],
+        por_cidade_mes: [],
+        evolucao_mensal: [],
+        por_tipo_servico: [],
+        tipos_total: 0,
+      };
+      await upsertSnapshot(payload);
+      return { payload, usedFixture: true };
+    }
   }
 
   try {
-    const payload = await readFromSheets(mes, inspected.parsed);
+    const payload = await readFromSheets(sheets, mes, ctx);
     await upsertSnapshot(payload);
     return { payload, usedFixture: false };
   } catch (error) {
-    const payload = buildFixturePayload(mes, humanizeSheetsError(error));
+    const payload = buildFixturePayload(
+      mes,
+      humanizeSheetsError(error, inspected.parsed.client_email),
+    );
+    payload.meses_disponiveis = ctx.mesesDisponiveis;
     await upsertSnapshot(payload);
     return { payload, usedFixture: true };
   }
 }
 
-function humanizeSheetsError(error: unknown): string {
+function humanizeSheetsError(error: unknown, email: string): string {
   const msg = error instanceof Error ? error.message : String(error || "");
   const lower = msg.toLowerCase();
   if (
@@ -67,7 +145,7 @@ function humanizeSheetsError(error: unknown): string {
     lower.includes("403") ||
     lower.includes("the caller does not have permission")
   ) {
-    return `Sem permissão na planilha. Compartilhe com ${inspectedEmailHint()} como Editor ou Leitor e tente de novo.`;
+    return `Sem permissão na planilha. Compartilhe com ${email || inspectedEmailHint()} como Editor ou Leitor e tente de novo.`;
   }
   if (
     lower.includes("not found") ||
@@ -103,6 +181,12 @@ function inspectedEmailHint(): string {
 
 async function upsertSnapshot(payload: PainelPayload): Promise<void> {
   await sql(
+    `INSERT INTO empresas (id, nome_interno, nome_publico, spreadsheet_id)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (id) DO NOTHING`,
+    [EMPRESA_SEED_ID, "operacao-piloto-slice1", NOME_PUBLICO, SPREADSHEET_ID],
+  );
+  await sql(
     `INSERT INTO painel_snapshots
        (id, empresa_id, setor, mes, payload, fonte, atualizado_em)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
@@ -122,24 +206,72 @@ async function upsertSnapshot(payload: PainelPayload): Promise<void> {
   );
 }
 
-async function readFromSheets(
+/**
+ * Mês fechado: lê exclusivamente da planilha FECHADO (aba DESCONEXÃO).
+ * Nunca usa a planilha oficial (1vpdyJ2z...) como histórico retroativo.
+ */
+async function readFromFechado(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  sheets: any,
   mes: string,
-  credentials: { client_email: string; private_key: string },
+  ctx: ArquivoContext,
+  fechado: ArquivoEntry,
 ): Promise<PainelPayload> {
-  const key = credentials.private_key.replace(/\\n/g, "\n");
-  const auth = new google.auth.JWT({
-    email: credentials.client_email,
-    key,
-    scopes: [
-      "https://www.googleapis.com/auth/spreadsheets.readonly",
-      "https://www.googleapis.com/auth/drive.readonly",
-    ],
+  const res = await sheets.spreadsheets.values.batchGet({
+    spreadsheetId: fechado.id,
+    ranges: ["'DESCONEXÃO'!A1:AG60"],
+    valueRenderOption: "FORMATTED_VALUE",
   });
-  const sheets = google.sheets({ version: "v4", auth });
+  const desRows = res.data.valueRanges?.[0]?.values || [];
+  const parsed = parseDesconexaoFechado(desRows, mes);
+
+  return {
+    empresa: { id: EMPRESA_SEED_ID, nome_publico: NOME_PUBLICO },
+    setor: SETOR_DESCONEXAO,
+    mes,
+    atualizado_em: new Date().toISOString(),
+    fonte: "sheets",
+    status: "ok",
+    mensagem: `${mes} · FECHADO (${fechado.nome || "Arquivo"}) · Aba DESCONEXÃO (só leitura)`,
+    painel_atualizado: `${fechado.nome || "FECHADO"} · ${mes}`,
+    meses_disponiveis: ctx.mesesDisponiveis,
+    fonte_planilha: "fechado",
+    fechado_link: fechado.link || null,
+    fechado_nome: fechado.nome || null,
+    kpis: {
+      recolhidos: parsed.recolhidos,
+      entregues: 0,
+      em_processo: 0,
+      pct_entregue: 0,
+      escopo: "mes",
+      fonte_mes: "none",
+    },
+    grade_tecnicos: {
+      colunas: parsed.colunas,
+      dias: parsed.dias,
+      dias_semana: parsed.dias_semana,
+      totais: parsed.totais,
+      fonte_grade: parsed.dias.length > 0 ? "fechado" : "none",
+    },
+    ranking_tecnicos: parsed.ranking,
+    por_cidade_mes: [],
+    evolucao_mensal: [],
+    por_tipo_servico: [],
+    tipos_total: 0,
+    a_pagar: [],
+  };
+}
+
+async function readFromSheets(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  sheets: any,
+  mes: string,
+  ctx: ArquivoContext,
+): Promise<PainelPayload> {
   const spreadsheetId = SPREADSHEET_ID;
 
   // Wide PAINEL — parse by title (KPIs, grade, cidade, evolução, tipos).
-  // Ranking nomes: aba DESCONEXÃO da D-1 (TCI individual, sem “TCI” genérico).
+  // Ranking nomes: aba DESCONEXÃO da TESTE/D-1 (TCI individual, sem “TCI” genérico).
   const [res, d1Res] = await Promise.all([
     sheets.spreadsheets.values.batchGet({
       spreadsheetId,
@@ -152,7 +284,9 @@ async function readFromSheets(
           ranges: ["'DESCONEXÃO'!A1:AG40"],
           valueRenderOption: "FORMATTED_VALUE",
         })
-      : Promise.resolve({ data: { valueRanges: [] as { values?: unknown[][] }[] } }),
+      : Promise.resolve({
+          data: { valueRanges: [] as { values?: unknown[][] }[] },
+        }),
   ]);
 
   const ranges = res.data.valueRanges || [];
@@ -178,6 +312,15 @@ async function readFromSheets(
   const mesLabel =
     mes.trim().toUpperCase() === "TOTAL" ? "TOTAL (período completo)" : mes;
 
+  let dias_semana: string[] | undefined;
+  if (/^\d{4}-\d{2}$/.test(mes)) {
+    const [ys, ms] = mes.split("-");
+    const calMap = new Map(
+      monthDaysWithWeekday(Number(ys), Number(ms)).map((c) => [c.dia, c.weekday]),
+    );
+    dias_semana = grade.dias.map((r) => calMap.get(r[0]) || "");
+  }
+
   return {
     empresa: { id: EMPRESA_SEED_ID, nome_publico: NOME_PUBLICO },
     setor: SETOR_DESCONEXAO,
@@ -188,10 +331,15 @@ async function readFromSheets(
     mensagem: `${mesLabel} · ${tipos.fonte} · Grade: ${grade.tituloMes}`,
     painel_atualizado: meta.atualizado,
     nota_auditoria: grade.notaDuplicados || undefined,
+    meses_disponiveis: ctx.mesesDisponiveis,
+    fonte_planilha: "trabalho",
+    fechado_link: null,
+    fechado_nome: null,
     kpis,
     grade_tecnicos: {
       colunas: grade.colunas,
       dias: grade.dias,
+      dias_semana,
       totais: grade.totais,
       fonte_grade: grade.fonteGrade,
     },

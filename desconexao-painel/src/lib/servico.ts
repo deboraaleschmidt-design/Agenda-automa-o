@@ -121,7 +121,8 @@ export function monthKeyFromCell(
 }
 
 export function parseMesParam(mes: string): { y: number; m: number } | null {
-  const match = /^(\d{4})-(\d{2})$/.exec(mes.trim());
+  const t = mes.trim();
+  const match = /^(\d{4})-(\d{2})$/.exec(t) || /^(\d{4})(\d{2})$/.exec(t);
   if (!match) return null;
   const y = parseInt(match[1], 10);
   const m = parseInt(match[2], 10);

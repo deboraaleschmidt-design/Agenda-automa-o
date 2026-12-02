@@ -2,6 +2,7 @@
  * Contagens IAT / PAINEL OK / RETORNO a partir da BASE IAT (só leitura).
  * Regras = briefing §1.3 + notas das abas PAINEL OK / RETORNO CREDENCIADA.
  */
+import { monthDaysWithWeekday, normalizeMesParam } from "./periodo";
 import {
   parseEquipe,
   type EquipeRow,
@@ -252,7 +253,7 @@ export type MesRange = {
 
 /** Recorte: TOTAL | YYYY (ano inteiro) | YYYY-MM (mês). Desde 22/09. */
 export function resolveMesRange(mes: string, maxKey?: string): MesRange {
-  const raw = mes.trim();
+  const raw = normalizeMesParam(mes);
   const mesReq = raw.toUpperCase() === "TOTAL" ? "TOTAL" : raw;
   const endCap = maxKey || "2099-12-31";
   if (mesReq === "TOTAL") {
@@ -402,6 +403,7 @@ function buildBlocos(
     }
   >,
   diasHeader: number[],
+  diasSemanaHeader?: string[],
 ): IatBlock[] {
   const bases: Array<"CANOAS" | "PORTO ALEGRE"> = ["CANOAS", "PORTO ALEGRE"];
   const kinds: Array<"produtivas" | "improdutivas"> = [
@@ -424,7 +426,15 @@ function buildBlocos(
         .sort(
           (a, b) => b.total - a.total || a.tecnico.localeCompare(b.tecnico),
         );
-      blocos.push({ base, kind, diasHeader: [...diasHeader], tecnicos: list });
+      blocos.push({
+        base,
+        kind,
+        diasHeader: [...diasHeader],
+        diasSemanaHeader: diasSemanaHeader?.length
+          ? [...diasSemanaHeader]
+          : undefined,
+        tecnicos: list,
+      });
     }
   }
   return blocos;
@@ -1102,12 +1112,17 @@ export function buildIatFromBase(opts: {
     }
   }
 
-  const diasHeader =
-    mesReq === "TOTAL"
-      ? [...diasSet].sort((a, b) => a - b)
-      : Array.from({ length: 31 }, (_, i) => i + 1);
+  const singleMonth =
+    /^\d{4}-\d{2}$/.test(mesReq) && months.length === 1 ? months[0] : null;
+  const calDays = singleMonth
+    ? monthDaysWithWeekday(singleMonth.y, singleMonth.m)
+    : null;
+  const diasHeader = calDays
+    ? calDays.map((c) => c.dia)
+    : [...diasSet].sort((a, b) => a - b);
+  const diasSemanaHeader = calDays ? calDays.map((c) => c.weekday) : undefined;
 
-  const blocos = buildBlocos(mergedTech, diasHeader);
+  const blocos = buildBlocos(mergedTech, diasHeader, diasSemanaHeader);
   const resumo: IatPayload["resumo"] = (
     ["CANOAS", "PORTO ALEGRE"] as const
   ).map((base) => {
