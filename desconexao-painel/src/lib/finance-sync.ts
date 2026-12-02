@@ -1,4 +1,9 @@
 import {
+  getArquivoContext,
+  humanizeFechadoError,
+  resolveMesSource,
+} from "./arquivo-sync";
+import {
   emptyFinancePayload,
   filterFaturamentoPorMes,
   historicoToAPagarParse,
@@ -47,6 +52,8 @@ import {
   rowMatchesMes,
   rowMonthKey,
 } from "./painel-parse";
+import { normalizeMesParam, unionMeses } from "./periodo";
+import { syncPgm } from "./pgm-sync";
 import { mapRespostasHeader, normalizeServico } from "./servico";
 import { sheetsAuthOrNull } from "./sheets-client";
 import {
@@ -611,24 +618,34 @@ function mergeMeses(
 export async function syncFinanceiro(opts?: {
   mes?: string;
   segmento?: string;
+  refresh?: boolean;
 }): Promise<FinancePayload> {
-  const mes = opts?.mes?.trim() || "TOTAL";
+  const rawMes = normalizeMesParam(opts?.mes?.trim() || "TOTAL");
   const segmento = normalizeSegmento(opts?.segmento || "todos");
-  if (!isMesOrTotal(mes) && mes.toUpperCase() !== "TOTAL") {
-    return emptyFinancePayload(mes, segmento, "Mês inválido. Use YYYY-MM ou TOTAL.");
+  const refresh = Boolean(opts?.refresh);
+  if (rawMes !== "ATUAL" && !isMesOrTotal(rawMes) && rawMes.toUpperCase() !== "TOTAL") {
+    return emptyFinancePayload(rawMes, segmento, "Mês inválido. Use YYYY-MM, YYYYMM ou TOTAL.");
   }
 
   const auth = sheetsAuthOrNull();
   if (!auth.ok) {
     return emptyFinancePayload(
-      mes,
+      rawMes,
       segmento,
       auth.reason || "Credencial Sheets indisponível.",
     );
   }
 
+  const ctx = await getArquivoContext(auth.sheets, refresh);
+  const source = resolveMesSource(ctx, rawMes);
+  const mes = source.mes;
+  const iatTargetId =
+    source.kind === "fechado" ? source.spreadsheetId : SPREADSHEET_D1_ID;
+  const neutraTargetId =
+    source.kind === "fechado" ? source.spreadsheetId : SPREADSHEET_NEUTRA_ID;
+
   try {
-    const [desRes, d1Res, neutraRes, lpuRes] = await Promise.all([
+    const [desRes, d1Res, neutraRes, lpuRes, pgmIat, pgmNeutra] = await Promise.all([
       auth.sheets.spreadsheets.values.batchGet({
         spreadsheetId: SPREADSHEET_ID,
         ranges: [
@@ -641,13 +658,13 @@ export async function syncFinanceiro(opts?: {
         valueRenderOption: "FORMATTED_VALUE",
       }),
       auth.sheets.spreadsheets.values.batchGet({
-        spreadsheetId: SPREADSHEET_D1_ID,
-        ranges: ["'BASE IAT'!A1:DO", "'PROMPT IAT'!A1:DO", "EQUIPE!A1:F40"],
+        spreadsheetId: iatTargetId,
+        ranges: ["'BASE IAT'!A1:EB", "'PROMPT IAT'!A1:EB", "EQUIPE!A1:F40"],
         valueRenderOption: "FORMATTED_VALUE",
       }),
-      SPREADSHEET_NEUTRA_ID
+      neutraTargetId
         ? auth.sheets.spreadsheets.values.batchGet({
-            spreadsheetId: SPREADSHEET_NEUTRA_ID,
+            spreadsheetId: neutraTargetId,
             ranges: [
               "'BASE NEUTRA'!A1:Z",
               "'PROMPT NEUTRA'!A1:Z",
@@ -663,6 +680,12 @@ export async function syncFinanceiro(opts?: {
         ranges: [SHEET_LPU_DES, SHEET_LPU_IAT, SHEET_LPU_NEUTRA],
         valueRenderOption: "FORMATTED_VALUE",
       }),
+      segmento === "iat" || segmento === "todos"
+        ? syncPgm("iat", mes, refresh)
+        : Promise.resolve(null),
+      segmento === "neutra" || segmento === "todos"
+        ? syncPgm("neutra", mes, refresh)
+        : Promise.resolve(null),
     ]);
 
     const desRanges = desRes.data.valueRanges || [];
@@ -682,10 +705,10 @@ export async function syncFinanceiro(opts?: {
     const neutraEq = neutraRanges[2]?.values || [];
 
     let neutraHistRaw: unknown[][] = [];
-    if (SPREADSHEET_NEUTRA_ID) {
+    if (neutraTargetId) {
       try {
         const histRes = await auth.sheets.spreadsheets.values.get({
-          spreadsheetId: SPREADSHEET_NEUTRA_ID,
+          spreadsheetId: neutraTargetId,
           range: "'BASE NEUTRA HIST'!A1:Z",
           valueRenderOption: "FORMATTED_VALUE",
         });
@@ -814,11 +837,29 @@ export async function syncFinanceiro(opts?: {
     ];
 
     const histMesesYm = hist.meses.map((h) => h.mes_ym);
-    const meses_disponiveis = mergeMeses(
-      fat.meses,
-      [...iat.meses, ...histMesesYm],
-      neutra.meses,
+    const meses_disponiveis = unionMeses(
+      ctx.mesesDisponiveis,
+      mergeMeses(
+        fat.meses,
+        [...iat.meses, ...histMesesYm],
+        neutra.meses,
+      ),
+      pgmIat?.meses_disponiveis || [],
+      pgmNeutra?.meses_disponiveis || [],
     );
+
+    const conferencia_avisos: string[] = [];
+    for (const pgm of [pgmIat, pgmNeutra]) {
+      if (!pgm) continue;
+      if (pgm.conferencia.status === "conferir") {
+        conferencia_avisos.push(
+          `${pgm.tema.toUpperCase()}: ${pgm.conferencia.mensagem}`,
+        );
+        for (const d of pgm.conferencia.divergencias) {
+          conferencia_avisos.push(`${pgm.tema.toUpperCase()} · ${d}`);
+        }
+      }
+    }
 
     const receitaSeg =
       segmento === "desconexao"
@@ -885,10 +926,17 @@ export async function syncFinanceiro(opts?: {
       atualizado_em: new Date().toISOString(),
       fonte: "sheets",
       status: "ok",
-      mensagem: `Financeiro · ${segmento} · ${mes}`,
+      mensagem: `Financeiro · ${segmento} · ${mes} (${source.kind === "fechado" ? "FECHADO" : "TESTE ao vivo"})`,
       mes,
       segmento,
       meses_disponiveis,
+      mes_trabalho: ctx.mesTrabalho,
+      fonte_planilha: source.kind,
+      fechado_link: source.fechado?.link || null,
+      fechado_nome: source.fechado?.nome || null,
+      pgm_iat: pgmIat,
+      pgm_neutra: pgmNeutra,
+      conferencia_avisos,
       setores: [
         { id: "desconexao", label: "DESCONEXÃO" },
         { id: "iat", label: "IAT" },
@@ -934,15 +982,33 @@ export async function syncFinanceiro(opts?: {
       pagamento_quinzenas: opexPack.quinzenas,
       visao_mensal: opexPack.mensal,
       opex: opexPack.opex,
-      duvidas,
+      duvidas: [...conferencia_avisos, ...duvidas],
       gabriel_nota: iat.gabrielNota,
     };
   } catch (error) {
+    if (source.kind === "fechado" && source.fechado) {
+      return {
+        ...emptyFinancePayload(
+          mes,
+          segmento,
+          humanizeFechadoError(error, source.fechado, auth.email),
+        ),
+        meses_disponiveis: ctx.mesesDisponiveis,
+        mes_trabalho: ctx.mesTrabalho,
+        fonte_planilha: "fechado",
+        fechado_link: source.fechado.link || null,
+        fechado_nome: source.fechado.nome || null,
+      };
+    }
     const msg = error instanceof Error ? error.message : String(error);
-    return emptyFinancePayload(
-      mes,
-      segmento,
-      `Falha ao ler financeiro/LPU/IAT/Neutra: ${msg}`,
-    );
+    return {
+      ...emptyFinancePayload(
+        mes,
+        segmento,
+        `Falha ao ler financeiro/LPU/IAT/Neutra: ${msg}`,
+      ),
+      meses_disponiveis: ctx.mesesDisponiveis,
+      mes_trabalho: ctx.mesTrabalho,
+    };
   }
 }

@@ -1,14 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import AuthGate from "../../components/AuthGate";
 import PeriodoVisaoSelector from "../../components/PeriodoVisaoSelector";
+import PgmView from "../../components/PgmView";
+import TemaTopBar from "../../components/TemaTopBar";
 import type {
   FinancePayload,
   FinanceSegmento,
 } from "../../lib/finance-parse";
 import { downloadCsv, rowsToCsv } from "../../lib/export-csv";
-import { labelPeriodo } from "../../lib/periodo";
+import { labelPeriodo, normalizeMesParam } from "../../lib/periodo";
 
 function moneyBr(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "sem preço";
@@ -25,8 +27,6 @@ function pctBr(n: number | null | undefined): string {
     maximumFractionDigits: 1,
   })}%`;
 }
-
-const FALLBACK_MESES = ["2026-08", "2026-09", "2026-10", "2026-11"];
 
 function monthLabel(mes: string): string {
   return labelPeriodo(mes);
@@ -51,7 +51,7 @@ function FinanceiroInner() {
     const params = new URLSearchParams(window.location.search);
     const mesQ = params.get("mes")?.trim();
     const segQ = params.get("segmento")?.trim().toLowerCase();
-    if (mesQ) setMes(mesQ);
+    if (mesQ) setMes(normalizeMesParam(mesQ));
     if (
       segQ === "desconexao" ||
       segQ === "iat" ||
@@ -97,7 +97,7 @@ function FinanceiroInner() {
     url.searchParams.set("mes", mes);
     url.searchParams.set("segmento", segmento);
     window.history.replaceState({}, "", url.toString());
-    void load(mes, segmento, true);
+    void load(mes, segmento, false);
   }, [load, mes, segmento, ready]);
 
   const sub =
@@ -135,9 +135,12 @@ function FinanceiroInner() {
               <strong>Financeiro</strong>
             </span>
             <span className="status-pill">LPU · OPEX</span>
-            <a className="btn btn-ghost btn-sm" href="/">
-              ← Segmentos
-            </a>
+            <TemaTopBar
+              temaAtivo="financeiro"
+              mes={mes}
+              fechadoLink={data?.fechado_link}
+              fechadoNome={data?.fechado_nome}
+            />
           </div>
           <div className="painel-controls">
             <div className="field-month mes-visao-field">
@@ -162,8 +165,7 @@ function FinanceiroInner() {
             </div>
             <PeriodoVisaoSelector
               value={mes}
-              mesesDisponiveis={data?.meses_disponiveis || FALLBACK_MESES}
-              fallbackMeses={FALLBACK_MESES}
+              mesesDisponiveis={data?.meses_disponiveis || []}
               onChange={setMes}
             />
             <button
@@ -225,6 +227,23 @@ function FinanceiroInner() {
           </div>
 
           {error ? <p className="banner-error">{error}</p> : null}
+          {data && data.status !== "ok" && data.mensagem ? (
+            <div className="conferir-banner" role="alert">
+              <strong>Sem dados:</strong> {data.mensagem}
+            </div>
+          ) : null}
+          {(data?.conferencia_avisos || []).length > 0 ? (
+            <div className="conferir-banner" role="alert">
+              <p>
+                <strong>Conferir · Pagamento PJ (AM:AX × FECHADO):</strong>
+              </p>
+              <ul className="ops-note-list">
+                {(data?.conferencia_avisos || []).map((a) => (
+                  <li key={a}>{a}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
 
           <section className="kpi-grid kpi-grid-ops" aria-label="Totais">
             <article className="kpi kpi-hero reveal">
@@ -781,6 +800,38 @@ function FinanceiroInner() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+            </section>
+          ) : null}
+
+          {showIat && data?.pgm_iat ? (
+            <section className="painel-block" aria-labelledby="pgm-iat-fin">
+              <div className="painel-block-head">
+                <h2 id="pgm-iat-fin">PGM IAT · Pagamento PJ</h2>
+                <span>
+                  {data.pgm_iat.fonte_planilha === "am_ax"
+                    ? "AM:AX TESTE × FECHADO"
+                    : "Planilha ao vivo"}
+                </span>
+              </div>
+              <div style={{ padding: "0.85rem" }}>
+                <PgmView data={data.pgm_iat} />
+              </div>
+            </section>
+          ) : null}
+
+          {showNeutra && data?.pgm_neutra ? (
+            <section className="painel-block" aria-labelledby="pgm-neutra-fin">
+              <div className="painel-block-head">
+                <h2 id="pgm-neutra-fin">PGM NEUTRA · Pagamento PJ</h2>
+                <span>
+                  {data.pgm_neutra.fonte_planilha === "am_ax"
+                    ? "AM:AX TESTE × FECHADO"
+                    : "Planilha ao vivo"}
+                </span>
+              </div>
+              <div style={{ padding: "0.85rem" }}>
+                <PgmView data={data.pgm_neutra} />
               </div>
             </section>
           ) : null}

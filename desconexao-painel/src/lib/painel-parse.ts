@@ -1,4 +1,8 @@
 import {
+  monthDaysWithWeekday,
+  normalizeMesParam,
+} from "./periodo";
+import {
   countsToList,
   dayFromCell,
   emptyServicoCounts,
@@ -630,8 +634,12 @@ export function displayDesconexaoNome(raw: string): string {
   ) {
     return "TCI";
   }
-  // Title Case a partir do UPPER da planilha; remove códigos tipo Z698465.
-  const semMat = s.replace(/\bZ\d{5,}\b/gi, "").replace(/\s+/g, " ").trim();
+  // Title Case a partir do UPPER da planilha; remove códigos tipo Z698465 ou (Z698465).
+  const semMat = s
+    .replace(/\(\s*Z\d{5,}\s*\)/gi, "")
+    .replace(/\bZ\d{5,}\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
   return semMat
     .toLowerCase()
     .replace(/(^|\s)\S/g, (c) => c.toUpperCase());
@@ -869,4 +877,157 @@ export function buildGradeFromRespostas(
       day,
       ...TECH_ORDER.map((c) => byDay[day][c] || 0),
     ]);
+}
+
+/**
+ * Lê a aba DESCONEXÃO do FECHADO (sem usar a planilha oficial retroativamente).
+ * Row 3 (opcional): dias da semana; Row 4: Técnico | 1..N | TOTAL.
+ */
+export function parseDesconexaoFechado(
+  rows: unknown[][],
+  mes: string,
+): {
+  titulo: string;
+  colunas: GradeColuna[];
+  dias: number[][];
+  dias_semana: string[];
+  totais: number[];
+  ranking: RankingTecnico[];
+  recolhidos: number;
+} {
+  let titulo = "";
+  let headerIdx = -1;
+  let weekdayIdx = -1;
+  let totCol = -1;
+
+  for (let i = 0; i < rows.length; i++) {
+    const a = cell(rows[i], 0);
+    const u = upper(rows[i], 0);
+    if (!titulo && u.includes("DESCONEX")) titulo = a;
+    if (u === "TÉCNICO" || u === "TECNICO") {
+      headerIdx = i;
+      if (i > 0) {
+        const prevTokens = (rows[i - 1] || [])
+          .slice(1, 10)
+          .map((c) => upper([c], 0))
+          .filter(Boolean);
+        if (
+          prevTokens.some((t) =>
+            ["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "SAB"].includes(t),
+          )
+        ) {
+          weekdayIdx = i - 1;
+        }
+      }
+      const hdr = rows[i] || [];
+      for (let c = hdr.length - 1; c >= 1; c--) {
+        if (upper(hdr, c) === "TOTAL" || upper(hdr, c) === "TOT") {
+          totCol = c;
+          break;
+        }
+      }
+      break;
+    }
+  }
+
+  if (headerIdx < 0) {
+    return {
+      titulo,
+      colunas: [],
+      dias: [],
+      dias_semana: [],
+      totais: [],
+      ranking: [],
+      recolhidos: 0,
+    };
+  }
+
+  const hdr = rows[headerIdx] || [];
+  const dayCols: Array<{ day: number; col: number; wd: string }> = [];
+  const wdRow = weekdayIdx >= 0 ? rows[weekdayIdx] || [] : [];
+
+  const normMes = normalizeMesParam(mes);
+  let fallbackWds: Map<number, string> | null = null;
+  if (/^\d{4}-\d{2}$/.test(normMes)) {
+    const [ys, ms] = normMes.split("-");
+    const cal = monthDaysWithWeekday(Number(ys), Number(ms));
+    fallbackWds = new Map(cal.map((c) => [c.dia, c.weekday]));
+  }
+
+  const limitCol = totCol > 0 ? totCol : hdr.length;
+  for (let c = 1; c < limitCol; c++) {
+    const d = num(hdr[c]);
+    if (d >= 1 && d <= 31) {
+      const wdSheet = cell(wdRow, c);
+      dayCols.push({
+        day: d,
+        col: c,
+        wd: wdSheet || fallbackWds?.get(d) || "",
+      });
+    }
+  }
+
+  const techRows: Array<{
+    nome: string;
+    codigo: string;
+    perDay: number[];
+    total: number;
+  }> = [];
+
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const nomeRaw = cell(rows[i], 0);
+    if (!nomeRaw) break;
+    const u = nomeRaw.toUpperCase();
+    if (
+      u.startsWith("TOTAL") ||
+      u.includes("IMPRODUTIV") ||
+      u.includes("PRODUÇÃO") ||
+      u.includes("PRODUCAO")
+    ) {
+      break;
+    }
+    const row = rows[i] || [];
+    const perDay = dayCols.map((dc) => num(row[dc.col]));
+    const total =
+      totCol > 0 ? num(row[totCol]) : perDay.reduce((a, b) => a + b, 0);
+    if (total <= 0 && perDay.every((v) => v === 0)) continue;
+    techRows.push({
+      nome: displayDesconexaoNome(nomeRaw),
+      codigo: u.includes("GUILHERME")
+        ? "Z698465"
+        : u.includes("ALEXANDRE")
+          ? "Z698466"
+          : u.includes("VALTER")
+            ? "SMA"
+            : "TCI",
+      perDay,
+      total,
+    });
+  }
+
+  const colunas: GradeColuna[] = techRows.map((t) => ({
+    nome: t.nome,
+    codigo: t.codigo,
+  }));
+  const totais = techRows.map((t) => t.total);
+  const dias: number[][] = [];
+  const dias_semana: string[] = [];
+
+  dayCols.forEach((dc, idx) => {
+    const vals = techRows.map((t) => t.perDay[idx] || 0);
+    if (vals.every((v) => v === 0)) return;
+    dias.push([dc.day, ...vals]);
+    dias_semana.push(dc.wd);
+  });
+
+  const ranking: RankingTecnico[] = techRows
+    .map((t) => ({
+      nome: t.nome,
+      codigo: t.codigo,
+      volume: t.total,
+    }))
+    .sort((a, b) => b.volume - a.volume || a.nome.localeCompare(b.nome));
+
+  const recolhidos = totais.reduce((a, b) => a + b, 0);
+  return { titulo, colunas, dias, dias_semana, totais, ranking, recolhidos };
 }

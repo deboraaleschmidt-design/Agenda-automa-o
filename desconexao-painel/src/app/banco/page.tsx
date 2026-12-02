@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import AuthGate from "../../components/AuthGate";
+import TemaTopBar from "../../components/TemaTopBar";
 
 type BancoStatus = {
   ok: boolean;
@@ -84,9 +85,7 @@ function BancoInner() {
               <strong>Banco</strong>
             </span>
             <span className="status-pill">Postgres · opção A</span>
-            <a className="btn btn-ghost btn-sm" href="/">
-              ← Segmentos
-            </a>
+            <TemaTopBar temaAtivo="banco" />
           </div>
           <div className="painel-controls">
             <button

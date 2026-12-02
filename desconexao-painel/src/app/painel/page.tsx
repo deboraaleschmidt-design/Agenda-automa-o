@@ -2,13 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import PeriodoVisaoSelector from "../../components/PeriodoVisaoSelector";
-import { labelPeriodo } from "../../lib/periodo";
+import TemaTopBar from "../../components/TemaTopBar";
+import { labelPeriodo, normalizeMesParam } from "../../lib/periodo";
 import type { PainelPayload } from "../../lib/types";
-
-function currentMes(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
 
 function pctLabel(n: number): string {
   const v = n <= 1 ? n * 100 : n;
@@ -19,6 +15,7 @@ function pctLabel(n: number): string {
 }
 
 function monthLabel(mes: string): string {
+  if (mes.trim().toUpperCase() === "ATUAL") return "Mês de trabalho · Desconexão";
   return labelPeriodo(mes);
 }
 
@@ -43,18 +40,12 @@ function monthKeyFromMes(mes: string): string | null {
   return keys[m - 1] || null;
 }
 
-const FALLBACK_MESES = [
-  "2025-01","2025-02","2025-03","2025-04","2025-05","2025-06",
-  "2025-07","2025-08","2025-09","2025-10","2025-11","2025-12",
-  "2026-01","2026-02","2026-03","2026-04","2026-05","2026-06",
-  "2026-07","2026-08","2026-09","2026-10","2026-11","2026-12",
-];
-
 export default function PainelPage() {
   const [authed, setAuthed] = useState(false);
   const [checking, setChecking] = useState(true);
   const [tokenInput, setTokenInput] = useState("");
-  const [mes, setMes] = useState(currentMes());
+  const [mes, setMes] = useState("ATUAL");
+  const [ready, setReady] = useState(false);
   const [data, setData] = useState<PainelPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -62,12 +53,13 @@ export default function PainelPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const mesQ = params.get("mes")?.trim();
-    if (mesQ) setMes(mesQ);
+    if (mesQ) setMes(normalizeMesParam(mesQ));
     if (params.has("token")) {
       params.delete("token");
       const next = `${window.location.pathname}${params.toString() ? `?${params}` : ""}${window.location.hash}`;
       window.history.replaceState({}, "", next);
     }
+    setReady(true);
   }, []);
 
   const load = useCallback(async (m: string, refresh = false) => {
@@ -89,6 +81,9 @@ export default function PainelPage() {
       }
       const json = (await res.json()) as PainelPayload;
       setData(json);
+      if (m === "ATUAL" && json.mes && json.mes !== "ATUAL") {
+        setMes(json.mes);
+      }
       setAuthed(true);
     } catch (e) {
       setData(null);
@@ -120,8 +115,16 @@ export default function PainelPage() {
   }, []);
 
   useEffect(() => {
-    if (authed && !checking) void load(mes, true);
-  }, [authed, checking, mes, load]);
+    if (!ready || !authed || checking) return;
+    if (mes !== "ATUAL") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("mes") !== mes) {
+        url.searchParams.set("mes", mes);
+        window.history.replaceState({}, "", url.toString());
+      }
+    }
+    void load(mes, false);
+  }, [authed, checking, mes, ready, load]);
 
   const saveToken = async () => {
     const t = tokenInput.trim();
@@ -143,7 +146,7 @@ export default function PainelPage() {
       }
       setTokenInput("");
       setAuthed(true);
-      await load(mes);
+      await load(mes, false);
     } catch (e) {
       setAuthed(false);
       setError(e instanceof Error ? e.message : "Falha ao autenticar");
@@ -156,28 +159,16 @@ export default function PainelPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/sync?mes=${encodeURIComponent(mes)}`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mes }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as {
-          message?: string;
-        } | null;
-        throw new Error(body?.message || `Sync HTTP ${res.status}`);
-      }
-      await load(mes);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Falha no sync");
+      await load(mes, true);
+    } finally {
       setLoading(false);
     }
   };
 
   const bannerClass = useMemo(() => {
     if (error) return "live-banner error";
-    if (data?.status === "aguardando_credencial_sheets") return "live-banner wait";
+    if (data?.status === "aguardando_credencial_sheets")
+      return "live-banner wait";
     return "live-banner";
   }, [data, error]);
 
@@ -185,9 +176,11 @@ export default function PainelPage() {
     if (error) return `Erro · ${error}`;
     if (!data) return "AO VIVO · carregando…";
     if (data.status === "aguardando_credencial_sheets") {
-      return "AO VIVO · T.ESTRATÉGICO · aguardando credencial Sheets (amostra)";
+      return data.fonte_planilha === "fechado"
+        ? "T.ESTRATÉGICO · Desconexão · FECHADO sem dados"
+        : "AO VIVO · T.ESTRATÉGICO · aguardando credencial Sheets";
     }
-    return "AO VIVO · T.ESTRATÉGICO · Desconexão operacional";
+    return `AO VIVO · T.ESTRATÉGICO · Desconexão (${data.fonte_planilha === "fechado" ? "FECHADO" : "oficial + TESTE"})`;
   }, [data, error]);
 
   if (checking) {
@@ -240,6 +233,7 @@ export default function PainelPage() {
   const kpis = data?.kpis;
   const colunas = data?.grade_tecnicos.colunas || [];
   const dias = data?.grade_tecnicos.dias || [];
+  const diasSemana = data?.grade_tecnicos.dias_semana || [];
   const totaisGrade = data?.grade_tecnicos.totais || [];
   const cidadeMeses = [
     "JAN",
@@ -257,6 +251,7 @@ export default function PainelPage() {
   ] as const;
   const highlightKey = monthKeyFromMes(mes);
   const isTotal = mes.trim().toUpperCase() === "TOTAL";
+  const isFechado = data?.fonte_planilha === "fechado";
   const evoByMes = new Map(
     (data?.evolucao_mensal || []).map((d) => [d.mes, d.recolhas]),
   );
@@ -285,27 +280,19 @@ export default function PainelPage() {
             <span className="empresa">
               <strong>Desconexão</strong> · operacional
             </span>
-            {data?.fonte ? (
-              <span className="status-pill">{data.fonte}</span>
-            ) : null}
-            <a className="btn btn-ghost btn-sm" href="/">
-              ← Segmentos
-            </a>
+            <TemaTopBar
+              temaAtivo="desconexao"
+              mes={mes}
+              fechadoLink={data?.fechado_link}
+              fechadoNome={data?.fechado_nome}
+            />
           </div>
           <div className="painel-controls">
             <PeriodoVisaoSelector
               value={mes}
-              fallbackMeses={FALLBACK_MESES}
+              mesesDisponiveis={data?.meses_disponiveis || []}
               onChange={setMes}
             />
-            <button
-              className="btn btn-ghost btn-sm"
-              type="button"
-              onClick={() => void load(mes, true)}
-              disabled={loading}
-            >
-              Atualizar
-            </button>
             <button
               className="btn btn-primary btn-sm"
               type="button"
@@ -322,7 +309,12 @@ export default function PainelPage() {
         <div className="container">
           <div className="ops-lead reveal">
             <div>
-              <p className="ops-kicker">Leitura só · aba PAINEL</p>
+              <p className="ops-kicker">
+                Leitura só ·{" "}
+                {isFechado
+                  ? `FECHADO (${data?.fechado_nome || "Arquivo"}) · aba DESCONEXÃO`
+                  : "aba PAINEL"}
+              </p>
               <h1 className="ops-title">{monthLabel(mes)}</h1>
               <p className="ops-sub">
                 {data?.painel_atualizado ||
@@ -336,7 +328,11 @@ export default function PainelPage() {
             ) : null}
           </div>
 
-          {data?.mensagem ? (
+          {data && data.status !== "ok" && data.mensagem ? (
+            <div className="conferir-banner" role="alert">
+              <strong>Sem dados:</strong> {data.mensagem}
+            </div>
+          ) : data?.mensagem ? (
             <p className="painel-foot" style={{ marginBottom: "1rem" }}>
               {data.mensagem}
             </p>
@@ -349,7 +345,11 @@ export default function PainelPage() {
               </div>
               <div className="kpi-value">{kpis?.recolhidos ?? "—"}</div>
               <div className="kpi-hint">
-                {isTotal ? "PAINEL · cabeçalho" : "PAINEL · cidade/evolução"}
+                {isFechado
+                  ? "FECHADO · aba DESCONEXÃO"
+                  : isTotal
+                    ? "PAINEL · cabeçalho"
+                    : "PAINEL · cidade/evolução"}
               </div>
             </article>
             {isTotal || kpis?.fonte_mes === "respostas" ? (
@@ -388,8 +388,12 @@ export default function PainelPage() {
               <>
                 <article className="kpi reveal reveal-delay-1">
                   <div className="kpi-label">Tipos no mês</div>
-                  <div className="kpi-value">{data?.tipos_total ?? "—"}</div>
-                  <div className="kpi-hint">PAINEL · por tipo de serviço</div>
+                  <div className="kpi-value">
+                    {isFechado ? "—" : data?.tipos_total ?? "—"}
+                  </div>
+                  <div className="kpi-hint">
+                    {isFechado ? "N/D no FECHADO" : "PAINEL · por tipo"}
+                  </div>
                 </article>
                 <article className="kpi reveal reveal-delay-2">
                   <div className="kpi-label">Top técnico</div>
@@ -405,15 +409,18 @@ export default function PainelPage() {
                 <article className="kpi reveal reveal-delay-3">
                   <div className="kpi-label">Cidades com volume</div>
                   <div className="kpi-value">
-                    {highlightKey
-                      ? (data?.por_cidade_mes || []).filter(
-                          (c) => (c.meses[highlightKey] || 0) > 0,
-                        ).length
-                      : "—"}
+                    {isFechado
+                      ? "—"
+                      : highlightKey
+                        ? (data?.por_cidade_mes || []).filter(
+                            (c) => (c.meses[highlightKey] || 0) > 0,
+                          ).length
+                        : "—"}
                   </div>
                   <div className="kpi-hint">
-                    PAINEL · cidade × mês
-                    {highlightKey ? ` · ${highlightKey}` : ""}
+                    {isFechado
+                      ? "N/D no FECHADO"
+                      : `PAINEL · cidade × mês${highlightKey ? ` · ${highlightKey}` : ""}`}
                   </div>
                 </article>
               </>
@@ -436,7 +443,7 @@ export default function PainelPage() {
                 </p>
               ) : (
                 ranking.map((r, i) => (
-                  <div className="rank-row" key={r.codigo}>
+                  <div className="rank-row" key={`${r.codigo}-${r.nome}-${i}`}>
                     <span className="rank-pos">{i + 1}</span>
                     <div className="rank-meta">
                       <strong>{r.nome}</strong>
@@ -457,37 +464,38 @@ export default function PainelPage() {
             </div>
           </section>
 
-          <section className="painel-block" aria-labelledby="servico-title">
-            <div className="painel-block-head">
-              <h2 id="servico-title">Por tipo de serviço</h2>
-              <span>
-                {isTotal
-                  ? "PAINEL · TOTAL desde AGO/2026"
-                  : `PAINEL · linha ${monthLabel(mes)}`}
-                {typeof data?.tipos_total === "number"
-                  ? ` · soma ${data.tipos_total}`
-                  : ""}
-              </span>
-            </div>
-            <div className="tipo-ops">
-              {(tipos.length
-                ? tipos
-                : [{ tipo: "—", quantidade: 0 }]
-              ).map((t) => (
-                <article className="tipo-card" key={t.tipo}>
-                  <div className="kpi-label">{t.tipo}</div>
-                  <div className="kpi-value">{t.quantidade}</div>
-                  <div className="tipo-meter">
-                    <span
-                      style={{
-                        width: `${Math.max(3, Math.round((t.quantidade / maxTipo) * 100))}%`,
-                      }}
-                    />
-                  </div>
-                </article>
-              ))}
-            </div>
-          </section>
+          {!isFechado ? (
+            <section className="painel-block" aria-labelledby="servico-title">
+              <div className="painel-block-head">
+                <h2 id="servico-title">Por tipo de serviço</h2>
+                <span>
+                  {isTotal
+                    ? "PAINEL · TOTAL desde AGO/2026"
+                    : `PAINEL · linha ${monthLabel(mes)}`}
+                  {typeof data?.tipos_total === "number"
+                    ? ` · soma ${data.tipos_total}`
+                    : ""}
+                </span>
+              </div>
+              <div className="tipo-ops">
+                {(tipos.length ? tipos : [{ tipo: "—", quantidade: 0 }]).map(
+                  (t) => (
+                    <article className="tipo-card" key={t.tipo}>
+                      <div className="kpi-label">{t.tipo}</div>
+                      <div className="kpi-value">{t.quantidade}</div>
+                      <div className="tipo-meter">
+                        <span
+                          style={{
+                            width: `${Math.max(3, Math.round((t.quantidade / maxTipo) * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    </article>
+                  ),
+                )}
+              </div>
+            </section>
+          ) : null}
 
           <section className="painel-block" aria-labelledby="grade-title">
             <div className="painel-block-head">
@@ -503,16 +511,16 @@ export default function PainelPage() {
               {dias.length === 0 ? (
                 <p className="painel-foot" style={{ padding: "1rem" }}>
                   {isTotal
-                    ? "No TOTAL não há grade dia×técnico — escolha um mês. Ranking acima usa TOT da grade do mês atual na planilha."
-                    : `Sem grade dia × técnico no PAINEL para ${monthLabel(mes)}.`}
+                    ? "No TOTAL não há grade dia×técnico — escolha um mês."
+                    : `Sem grade dia × técnico para ${monthLabel(mes)}.`}
                 </p>
               ) : (
                 <table className="data">
                   <thead>
                     <tr>
                       <th>Dia</th>
-                      {colunas.map((c) => (
-                        <th key={c.codigo}>
+                      {colunas.map((c, idx) => (
+                        <th key={`${c.codigo}-${c.nome}-${idx}`}>
                           {c.nome}
                           <span className="sub">{c.codigo}</span>
                         </th>
@@ -520,11 +528,15 @@ export default function PainelPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {dias.map((row) => {
+                    {dias.map((row, idx) => {
                       const [day, ...counts] = row;
+                      const wd = diasSemana[idx];
                       return (
                         <tr key={day}>
-                          <td>{String(day).padStart(2, "0")}</td>
+                          <td>
+                            {String(day).padStart(2, "0")}
+                            {wd ? ` · ${wd}` : ""}
+                          </td>
                           {counts.map((n, i) => (
                             <td
                               key={`${day}-${i}`}
@@ -553,122 +565,138 @@ export default function PainelPage() {
             </div>
           </section>
 
-          <section className="painel-block" aria-labelledby="cidade-title">
-            <div className="painel-block-head">
-              <h2 id="cidade-title">Recolhas por cidade × mês</h2>
-              <span>
-                {highlightKey
-                  ? `destaque ${highlightKey}`
-                  : "matriz completa · TOTAL = período"}
-              </span>
-            </div>
-            <div className="table-wrap table-wrap-cidade">
-              <table className="data compact cidade-mes">
-                <thead>
-                  <tr>
-                    <th>Cidade</th>
-                    {cidadeMeses.map((m) => (
-                      <th
-                        key={m}
-                        className={m === highlightKey ? "col-focus" : undefined}
-                      >
-                        {m}
-                      </th>
-                    ))}
-                    <th className={isTotal ? "col-focus" : undefined}>TOTAL</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(data?.por_cidade_mes || []).map((c) => (
-                    <tr key={c.cidade}>
-                      <td>{c.cidade}</td>
-                      {cidadeMeses.map((m) => (
-                        <td
-                          key={m}
-                          className={m === highlightKey ? "col-focus" : undefined}
-                        >
-                          {c.meses[m] ?? 0}
-                        </td>
+          {!isFechado ? (
+            <>
+              <section className="painel-block" aria-labelledby="cidade-title">
+                <div className="painel-block-head">
+                  <h2 id="cidade-title">Recolhas por cidade × mês</h2>
+                  <span>
+                    {highlightKey
+                      ? `destaque ${highlightKey}`
+                      : "matriz completa · TOTAL = período"}
+                  </span>
+                </div>
+                <div className="table-wrap table-wrap-cidade">
+                  <table className="data compact cidade-mes">
+                    <thead>
+                      <tr>
+                        <th>Cidade</th>
+                        {cidadeMeses.map((m) => (
+                          <th
+                            key={m}
+                            className={
+                              m === highlightKey ? "col-focus" : undefined
+                            }
+                          >
+                            {m}
+                          </th>
+                        ))}
+                        <th className={isTotal ? "col-focus" : undefined}>
+                          TOTAL
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(data?.por_cidade_mes || []).map((c) => (
+                        <tr key={c.cidade}>
+                          <td>{c.cidade}</td>
+                          {cidadeMeses.map((m) => (
+                            <td
+                              key={m}
+                              className={
+                                m === highlightKey ? "col-focus" : undefined
+                              }
+                            >
+                              {c.meses[m] ?? 0}
+                            </td>
+                          ))}
+                          <td className={isTotal ? "col-focus" : undefined}>
+                            {c.total ||
+                              cidadeMeses.reduce(
+                                (s, m) => s + (c.meses[m] ?? 0),
+                                0,
+                              )}
+                          </td>
+                        </tr>
                       ))}
-                      <td className={isTotal ? "col-focus" : undefined}>
-                        {c.total ||
-                          cidadeMeses.reduce(
-                            (s, m) => s + (c.meses[m] ?? 0),
+                    </tbody>
+                    <tfoot>
+                      <tr>
+                        <td>TOTAL</td>
+                        {cidadeMeses.map((m) => (
+                          <td
+                            key={`t-${m}`}
+                            className={
+                              m === highlightKey ? "col-focus" : undefined
+                            }
+                          >
+                            {(data?.por_cidade_mes || []).reduce(
+                              (s, c) => s + (c.meses[m] ?? 0),
+                              0,
+                            )}
+                          </td>
+                        ))}
+                        <td className={isTotal ? "col-focus" : undefined}>
+                          {(data?.por_cidade_mes || []).reduce(
+                            (s, c) =>
+                              s +
+                              (c.total ||
+                                cidadeMeses.reduce(
+                                  (a, m) => a + (c.meses[m] ?? 0),
+                                  0,
+                                )),
                             0,
                           )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr>
-                    <td>TOTAL</td>
-                    {cidadeMeses.map((m) => (
-                      <td
-                        key={`t-${m}`}
-                        className={m === highlightKey ? "col-focus" : undefined}
-                      >
-                        {(data?.por_cidade_mes || []).reduce(
-                          (s, c) => s + (c.meses[m] ?? 0),
-                          0,
-                        )}
-                      </td>
-                    ))}
-                    <td className={isTotal ? "col-focus" : undefined}>
-                      {(data?.por_cidade_mes || []).reduce(
-                        (s, c) =>
-                          s +
-                          (c.total ||
-                            cidadeMeses.reduce(
-                              (a, m) => a + (c.meses[m] ?? 0),
-                              0,
-                            )),
-                        0,
-                      )}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </section>
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </section>
 
-          <section className="painel-block" aria-labelledby="evo-title">
-            <div className="painel-block-head">
-              <h2 id="evo-title">Evolução mensal</h2>
-              <span>Recolhas · JAN–DEZ</span>
-            </div>
-            <div className="chart chart-full" aria-label="Gráfico de barras">
-              <div className="chart-plot chart-plot-12">
-                {evoJanDez.map((d, i) => {
-                  const h = Math.max(
-                    8,
-                    Math.round((d.recolhas / maxEvo) * 100),
-                  );
-                  const focus = d.mes === highlightKey;
-                  return (
-                    <div
-                      className={`chart-col ${focus ? "chart-col-focus" : ""}`}
-                      key={d.mes}
-                    >
-                      <div className="chart-bar-wrap">
+              <section className="painel-block" aria-labelledby="evo-title">
+                <div className="painel-block-head">
+                  <h2 id="evo-title">Evolução mensal</h2>
+                  <span>Recolhas · JAN–DEZ</span>
+                </div>
+                <div className="chart chart-full" aria-label="Gráfico de barras">
+                  <div className="chart-plot chart-plot-12">
+                    {evoJanDez.map((d, i) => {
+                      const h = Math.max(
+                        8,
+                        Math.round((d.recolhas / maxEvo) * 100),
+                      );
+                      const focus = d.mes === highlightKey;
+                      return (
                         <div
-                          className="chart-bar"
-                          style={{
-                            height: `${h}%`,
-                            animationDelay: `${0.08 + i * 0.05}s`,
-                          }}
+                          className={`chart-col ${focus ? "chart-col-focus" : ""}`}
+                          key={d.mes}
                         >
-                          <span className="chart-bar-value">{d.recolhas}</span>
+                          <div className="chart-bar-wrap">
+                            <div
+                              className="chart-bar"
+                              style={{
+                                height: `${h}%`,
+                                animationDelay: `${0.08 + i * 0.05}s`,
+                              }}
+                            >
+                              <span className="chart-bar-value">
+                                {d.recolhas}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="chart-label">{d.mes}</span>
                         </div>
-                      </div>
-                      <span className="chart-label">{d.mes}</span>
-                    </div>
-                  );
-                })}
-              </div>
-              <p className="chart-legend">Fonte: PAINEL · RECOLHAS POR CIDADE (soma)</p>
-            </div>
-          </section>
+                      );
+                    })}
+                  </div>
+                  <p className="chart-legend">
+                    Fonte: PAINEL · RECOLHAS POR CIDADE (soma)
+                  </p>
+                </div>
+              </section>
+            </>
+          ) : null}
 
           <div className="painel-foot">
             <p>

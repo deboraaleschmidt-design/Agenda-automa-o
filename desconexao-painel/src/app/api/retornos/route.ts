@@ -26,7 +26,7 @@ export async function GET(request: Request) {
     if (limited) return limited;
   }
 
-  const payload = await syncRetornos();
+  const payload = await syncRetornos(refresh);
   if (payload.fonte === "sheets" && payload.status === "ok") {
     cacheSet(cacheKey, payload, CACHE_TTL_MS);
   }

@@ -98,6 +98,10 @@ export type NeutraPayload = {
   dados_ate_br: string | null;
   meses_disponiveis: string[];
   mes: string;
+  mes_trabalho?: string | null;
+  fonte_planilha?: "trabalho" | "fechado";
+  fechado_link?: string | null;
+  fechado_nome?: string | null;
   resumo: NeutraResumo;
   tecnicos: NeutraTechRow[];
   /** Grade diária (só mês YYYY-MM; null em TOTAL). */

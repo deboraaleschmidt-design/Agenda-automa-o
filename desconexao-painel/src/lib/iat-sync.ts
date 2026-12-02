@@ -1,26 +1,40 @@
+import {
+  getArquivoContext,
+  humanizeFechadoError,
+  resolveMesSource,
+} from "./arquivo-sync";
 import { buildIatFromBase } from "./iat-base-engine";
 import {
   emptyIatPayload,
   parsePainelOk,
   type IatPayload,
 } from "./iat-parse";
+import { unionMeses } from "./periodo";
 import { sheetsAuthOrNull } from "./sheets-client";
 import { SPREADSHEET_D1_ID } from "./types";
 
-export async function syncIat(mes = "TOTAL"): Promise<IatPayload> {
+export async function syncIat(
+  rawMes = "TOTAL",
+  refresh = false,
+): Promise<IatPayload> {
   const auth = sheetsAuthOrNull();
   if (!auth.ok) {
-    return emptyIatPayload(mes, auth.reason);
+    return emptyIatPayload(rawMes, auth.reason);
   }
   if (!SPREADSHEET_D1_ID) {
     return emptyIatPayload(
-      mes,
+      rawMes,
       "GOOGLE_SHEETS_D1_ID não configurado. Defina o secret da D-1.",
     );
   }
+
+  const ctx = await getArquivoContext(auth.sheets, refresh);
+  const source = resolveMesSource(ctx, rawMes);
+  const mes = source.mes;
+
   try {
     const res = await auth.sheets.spreadsheets.values.batchGet({
-      spreadsheetId: SPREADSHEET_D1_ID,
+      spreadsheetId: source.spreadsheetId,
       ranges: [
         // DP:EB = colunas novas SET (18/11); EB cobre o bloco.
         "'BASE IAT'!A1:EB",
@@ -43,14 +57,13 @@ export async function syncIat(mes = "TOTAL"): Promise<IatPayload> {
       mes,
     });
 
-    // PAINEL OK = aba fixa (até 17/11) — leitura, sem recalcular.
     const fromSheet = parsePainelOk(painelOkRows);
     const painel_ok = fromSheet.resumo
       ? {
           resumo: fromSheet.resumo,
           tecnicos: fromSheet.tecnicos,
           irreprodutiveis: [
-            "Fonte: aba PAINEL OK (valores fixos na planilha · só leitura).",
+            `Fonte: aba PAINEL OK (${source.kind === "fechado" ? "FECHADO" : "TESTE ao vivo"} · só leitura).`,
           ],
         }
       : {
@@ -62,6 +75,11 @@ export async function syncIat(mes = "TOTAL"): Promise<IatPayload> {
           ],
         };
 
+    const meses_disponiveis = unionMeses(
+      ctx.mesesDisponiveis,
+      built.meses_disponiveis,
+    );
+
     return {
       atualizado_em: new Date().toISOString(),
       fonte: "sheets",
@@ -69,22 +87,42 @@ export async function syncIat(mes = "TOTAL"): Promise<IatPayload> {
       titulo: built.titulo,
       dados_ate: built.dados_ate,
       dados_ate_br: built.dados_ate_br,
-      meses_disponiveis: built.meses_disponiveis,
+      meses_disponiveis,
       mes: built.mes,
       mes_aba: built.mes_aba,
+      mes_trabalho: ctx.mesTrabalho,
+      fonte_planilha: source.kind,
+      fechado_link: source.fechado?.link || null,
+      fechado_nome: source.fechado?.nome || null,
       blocos: built.blocos,
       resumo: built.resumo,
       ranking: built.ranking,
       painel_ok,
-      // Retorno legado na /iat: preferir página /retornos (aba RETORNOS).
       retorno: built.retorno,
       equipe: built.equipe,
     };
   } catch (error) {
+    if (source.kind === "fechado" && source.fechado) {
+      return {
+        ...emptyIatPayload(
+          mes,
+          humanizeFechadoError(error, source.fechado, auth.email),
+        ),
+        meses_disponiveis: ctx.mesesDisponiveis,
+        mes_trabalho: ctx.mesTrabalho,
+        fonte_planilha: "fechado",
+        fechado_link: source.fechado.link || null,
+        fechado_nome: source.fechado.nome || null,
+      };
+    }
     const msg = error instanceof Error ? error.message : String(error);
     const hint = msg.toLowerCase().includes("permission")
       ? ` Sem permissão na D-1. Compartilhe com ${auth.email} como Leitor.`
       : "";
-    return emptyIatPayload(mes, `Falha ao ler D-1: ${msg}.${hint}`);
+    return {
+      ...emptyIatPayload(mes, `Falha ao ler D-1: ${msg}.${hint}`),
+      meses_disponiveis: ctx.mesesDisponiveis,
+      mes_trabalho: ctx.mesTrabalho,
+    };
   }
 }

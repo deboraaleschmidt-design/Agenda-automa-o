@@ -1908,3 +1908,77 @@ table.data.retornos-ofensor-table td:last-child {
     grid-template-columns: 1fr;
   }
 }
+
+/* —— Temas, sub-botões, PGM e avisos —— */
+.tema-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.tema-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+  padding: 0.55rem 0.75rem;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.tema-subnav-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-right: 0.35rem;
+}
+
+.conferir-banner {
+  background: #fff4e5;
+  color: #7c2d12;
+  border: 1px solid #f59e0b;
+  border-left: 4px solid #d97706;
+  border-radius: var(--radius);
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.conferir-banner strong {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.fechado-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #1c5a8c;
+  background: #e8f1f8;
+  border: 1px solid #bdd6ea;
+  border-radius: var(--radius);
+  padding: 0.28rem 0.65rem;
+  text-decoration: none;
+}
+
+.fechado-link:hover {
+  background: #dceaf5;
+  text-decoration: underline;
+}
+
+.iat-weekday-th {
+  font-size: 0.62rem !important;
+  font-weight: 500 !important;
+  opacity: 0.82;
+  padding-top: 0.25rem !important;
+  padding-bottom: 0.25rem !important;
+}
+

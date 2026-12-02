@@ -1,11 +1,16 @@
+import {
+  getArquivoContext,
+  humanizeFechadoError,
+  resolveMesSource,
+} from "./arquivo-sync";
 import { mergeNeutraSheetRows } from "./neutra-merge";
 import { buildNeutraFromBase } from "./neutra-engine";
 import { emptyNeutraPayload, type NeutraPayload } from "./neutra-parse";
+import { unionMeses } from "./periodo";
 import { sheetsAuthOrNull } from "./sheets-client";
 import { SPREADSHEET_NEUTRA_ID } from "./types";
 
 async function fetchOptionalHist(
-  // googleapis Sheets client — tipagem frouxa de propósito
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   sheets: any,
   spreadsheetId: string,
@@ -22,24 +27,34 @@ async function fetchOptionalHist(
   }
 }
 
-export async function syncNeutra(mes = "TOTAL"): Promise<NeutraPayload> {
+export async function syncNeutra(
+  rawMes = "ATUAL",
+  refresh = false,
+): Promise<NeutraPayload> {
   const auth = sheetsAuthOrNull();
   if (!auth.ok) {
     return emptyNeutraPayload(
-      mes,
+      rawMes,
       auth.reason || "Credencial Sheets indisponível.",
     );
   }
   if (!SPREADSHEET_NEUTRA_ID) {
     return emptyNeutraPayload(
-      mes,
+      rawMes,
       "GOOGLE_SHEETS_NEUTRA_ID (ou GOOGLE_SHEETS_D1_ID) não configurado. Defina o secret da planilha Neutra/D-1 — sem id fixo no código.",
     );
   }
+
+  const ctx = await getArquivoContext(auth.sheets, refresh);
+  const source = resolveMesSource(ctx, rawMes);
+  const mes = source.mes;
+  const targetId =
+    source.kind === "fechado" ? source.spreadsheetId : SPREADSHEET_NEUTRA_ID;
+
   try {
     const [batch, histRows] = await Promise.all([
       auth.sheets.spreadsheets.values.batchGet({
-        spreadsheetId: SPREADSHEET_NEUTRA_ID,
+        spreadsheetId: targetId,
         ranges: [
           "'BASE NEUTRA'!A1:Z",
           "'PROMPT NEUTRA'!A1:Z",
@@ -47,7 +62,7 @@ export async function syncNeutra(mes = "TOTAL"): Promise<NeutraPayload> {
         ],
         valueRenderOption: "FORMATTED_VALUE",
       }),
-      fetchOptionalHist(auth.sheets, SPREADSHEET_NEUTRA_ID),
+      fetchOptionalHist(auth.sheets, targetId),
     ]);
     const ranges = batch.data.valueRanges || [];
     const baseRows = ranges[0]?.values || [];
@@ -65,19 +80,50 @@ export async function syncNeutra(mes = "TOTAL"): Promise<NeutraPayload> {
     });
     const avisos = [...(built.avisos || [])];
     avisos.unshift(
-      `Fontes: ${merged.fontes.join(" → ") || "—"} · dedupe SA 1ª ocorrência (PROMPT > HIST > BASE).`,
+      `Fontes (${source.kind === "fechado" ? "FECHADO" : "TESTE ao vivo"}): ${merged.fontes.join(" → ") || "—"} · dedupe SA 1ª ocorrência (PROMPT > HIST > BASE).`,
     );
     if (!merged.histPresente) {
       avisos.push(
-        "Aba BASE NEUTRA HIST ausente na D-1 — AGO/SET/OUT via PROMPT NEUTRA quando disponível.",
+        "Aba BASE NEUTRA HIST ausente — histórico depende de PROMPT NEUTRA / FECHADO.",
       );
     }
-    return { ...built, avisos };
+
+    const meses_disponiveis = unionMeses(
+      ctx.mesesDisponiveis,
+      built.meses_disponiveis,
+    );
+
+    return {
+      ...built,
+      meses_disponiveis,
+      mes_trabalho: ctx.mesTrabalho,
+      fonte_planilha: source.kind,
+      fechado_link: source.fechado?.link || null,
+      fechado_nome: source.fechado?.nome || null,
+      avisos,
+    };
   } catch (error) {
+    if (source.kind === "fechado" && source.fechado) {
+      return {
+        ...emptyNeutraPayload(
+          mes,
+          humanizeFechadoError(error, source.fechado, auth.email),
+        ),
+        meses_disponiveis: ctx.mesesDisponiveis,
+        mes_trabalho: ctx.mesTrabalho,
+        fonte_planilha: "fechado",
+        fechado_link: source.fechado.link || null,
+        fechado_nome: source.fechado.nome || null,
+      };
+    }
     const msg = error instanceof Error ? error.message : String(error);
     const hint = msg.toLowerCase().includes("permission")
       ? ` Sem permissão na planilha Neutra/D-1. Compartilhe com ${auth.email} como Leitor.`
       : "";
-    return emptyNeutraPayload(mes, `Falha ao ler Neutra: ${msg}.${hint}`);
+    return {
+      ...emptyNeutraPayload(mes, `Falha ao ler Neutra: ${msg}.${hint}`),
+      meses_disponiveis: ctx.mesesDisponiveis,
+      mes_trabalho: ctx.mesTrabalho,
+    };
   }
 }

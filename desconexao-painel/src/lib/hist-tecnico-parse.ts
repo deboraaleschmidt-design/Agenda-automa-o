@@ -1,4 +1,27 @@
 import { num } from "./painel-parse";
+import { normalizeMesParam } from "./periodo";
+
+const MONTH_DEFS: Array<{ full: string; abbr: string; mm: string }> = [
+  { full: "JANEIRO", abbr: "JAN", mm: "01" },
+  { full: "FEVEREIRO", abbr: "FEV", mm: "02" },
+  { full: "MARCO", abbr: "MAR", mm: "03" },
+  { full: "ABRIL", abbr: "ABR", mm: "04" },
+  { full: "MAIO", abbr: "MAI", mm: "05" },
+  { full: "JUNHO", abbr: "JUN", mm: "06" },
+  { full: "JULHO", abbr: "JUL", mm: "07" },
+  { full: "AGOSTO", abbr: "AGO", mm: "08" },
+  { full: "SETEMBRO", abbr: "SET", mm: "09" },
+  { full: "OUTUBRO", abbr: "OUT", mm: "10" },
+  { full: "NOVEMBRO", abbr: "NOV", mm: "11" },
+  { full: "DEZEMBRO", abbr: "DEZ", mm: "12" },
+];
+
+const MM_TO_ABBR: Record<string, string> = Object.fromEntries(
+  MONTH_DEFS.map((m) => [m.mm, m.abbr]),
+);
+const ABBR_TO_MM: Record<string, string> = Object.fromEntries(
+  MONTH_DEFS.map((m) => [m.abbr, m.mm]),
+);
 
 export type HistLinha = {
   atividade: string;
@@ -9,7 +32,7 @@ export type HistLinha = {
 };
 
 export type HistMesBlock = {
-  chave: "SET" | "OUT" | "NOV" | string;
+  chave: string;
   titulo: string;
   visitas: number;
   linhas: HistLinha[];
@@ -37,6 +60,10 @@ export type HistTecnicoPayload = {
   ordem_nota: string;
   cards: HistCard[];
   meses_disponiveis: string[];
+  mes_trabalho?: string | null;
+  fonte_planilha?: "trabalho" | "fechado";
+  fechado_link?: string | null;
+  fechado_nome?: string | null;
 };
 
 function cell(row: unknown[] | undefined, i: number): string {
@@ -63,11 +90,22 @@ function parseVisitas(titulo: string): number {
   return m ? Number(m[1]) : 0;
 }
 
-function mesChave(titulo: string): string {
+function matchMonthDef(titulo: string): { full: string; abbr: string; mm: string } | null {
   const u = fold(titulo);
-  if (u.includes("SETEMBRO") || u.startsWith("SET")) return "SET";
-  if (u.includes("OUTUBRO") || u.startsWith("OUT")) return "OUT";
-  if (u.includes("NOVEMBRO") || u.startsWith("NOV")) return "NOV";
+  for (const def of MONTH_DEFS) {
+    if (
+      u.startsWith(def.full) ||
+      new RegExp(`^${def.abbr}(\\b|\\s|\\(|·|-|/)`).test(u)
+    ) {
+      return def;
+    }
+  }
+  return null;
+}
+
+function mesChave(titulo: string): string {
+  const def = matchMonthDef(titulo);
+  if (def) return def.abbr;
   return titulo.slice(0, 12) || "—";
 }
 
@@ -81,13 +119,10 @@ function isNameRow(row: unknown[], offset: number): boolean {
   const nome = cell(row, offset);
   const vinculo = fold(cell(row, offset + 3));
   if (!nome || nome.length < 3) return false;
-  if (fold(nome).startsWith("PERIODO")) return false;
-  if (fold(nome).startsWith("SETEMBRO") || fold(nome).startsWith("OUTUBRO"))
-    return false;
-  if (fold(nome).startsWith("NOVEMBRO") || fold(nome).startsWith("SUBTOTAL"))
-    return false;
-  if (fold(nome).startsWith("TOTAL") || fold(nome).startsWith("ORDEM"))
-    return false;
+  const f = fold(nome);
+  if (f.startsWith("PERIODO") || f.startsWith("SUBTOTAL")) return false;
+  if (f.startsWith("TOTAL") || f.startsWith("ORDEM")) return false;
+  if (matchMonthDef(nome)) return false;
   return vinculo === "PJ" || vinculo === "CLT";
 }
 
@@ -110,18 +145,12 @@ function parseCardAt(
 
   for (let i = start + 1; i < rows.length; i++) {
     const row = rows[i] || [];
-    // Próximo bloco de nomes (nova fileira de cards)
-    if (
-      isNameRow(row, 0) ||
-      isNameRow(row, 5) ||
-      isNameRow(row, 10)
-    ) {
+    if (isNameRow(row, 0) || isNameRow(row, 5) || isNameRow(row, 10)) {
       if (i > start + 1) break;
     }
     const a0 = cell(row, offset);
     const a0u = fold(a0);
     if (!a0 && !cell(row, offset + 1) && !cell(row, offset + 2)) {
-      // linha vazia no card — pode ser espaçador entre meses
       continue;
     }
     if (a0u.startsWith("PERIODO")) {
@@ -130,14 +159,11 @@ function parseCardAt(
       tarefas = p.tarefas;
       continue;
     }
-    if (
-      a0u.startsWith("SETEMBRO") ||
-      a0u.startsWith("OUTUBRO") ||
-      a0u.startsWith("NOVEMBRO")
-    ) {
+    const monthDef = matchMonthDef(a0);
+    if (monthDef) {
       if (cur) meses.push(cur);
       cur = {
-        chave: mesChave(a0),
+        chave: monthDef.abbr,
         titulo: a0,
         visitas: parseVisitas(a0),
         linhas: [],
@@ -247,6 +273,27 @@ export function parseHistoricoTecnico(rows: unknown[][]): {
   };
 }
 
+export function extractMesesFromHistCards(
+  cards: HistCard[],
+  hintText = "",
+): string[] {
+  const yearMatch = hintText.match(/\b(20\d{2})\b/);
+  const defaultYear = yearMatch
+    ? yearMatch[1]
+    : String(new Date().getFullYear());
+  const out = new Set<string>();
+  for (const c of cards) {
+    for (const m of c.meses) {
+      const mm = ABBR_TO_MM[m.chave];
+      if (!mm) continue;
+      const yInTitle = m.titulo.match(/\b(20\d{2})\b/);
+      const y = yInTitle ? yInTitle[1] : defaultYear;
+      out.add(`${y}-${mm}`);
+    }
+  }
+  return [...out].sort();
+}
+
 export function emptyHistTecnicoPayload(mensagem?: string): HistTecnicoPayload {
   return {
     atualizado_em: new Date().toISOString(),
@@ -257,27 +304,27 @@ export function emptyHistTecnicoPayload(mensagem?: string): HistTecnicoPayload {
     periodo_nota: "",
     ordem_nota: "",
     cards: [],
-    meses_disponiveis: ["2026-09", "2026-10", "2026-11"],
+    meses_disponiveis: [],
   };
 }
 
-/** Filtra linhas de mês no card (TOTAL | YYYY | YYYY-MM). */
+/** Filtra linhas de mês no card (TOTAL | YYYY | YYYY-MM | YYYYMM). */
 export function filterCardMes(card: HistCard, mes: string): HistCard {
-  const raw = mes.trim();
-  if (raw.toUpperCase() === "TOTAL" || /^\d{4}$/.test(raw)) {
-    // Cards atuais são 2026 (SET–NOV); ano inteiro = todos os blocos do card.
+  const raw = normalizeMesParam(mes);
+  if (
+    !raw ||
+    raw.toUpperCase() === "TOTAL" ||
+    raw.toUpperCase() === "ATUAL" ||
+    /^\d{4}$/.test(raw)
+  ) {
     return card;
   }
-  const map: Record<string, string> = {
-    "2026-09": "SET",
-    "2026-10": "OUT",
-    "2026-11": "NOV",
-    "09": "SET",
-    "10": "OUT",
-    "11": "NOV",
-  };
-  const mm = raw.includes("-") ? raw.slice(5, 7) : raw;
-  const want = map[raw] || map[mm] || raw.toUpperCase();
+  const mm = /^\d{4}-\d{2}$/.test(raw)
+    ? raw.slice(5, 7)
+    : /^\d{2}$/.test(raw)
+      ? raw
+      : "";
+  const want = (mm && MM_TO_ABBR[mm]) || mesChave(raw);
   const meses = card.meses.filter((m) => m.chave === want);
   const subQ = meses.reduce((s, m) => s + m.subtotal_qtde, 0);
   const subV =
@@ -287,7 +334,7 @@ export function filterCardMes(card: HistCard, mes: string): HistCard {
   return {
     ...card,
     meses,
-    total_qtde: subQ || card.total_qtde,
+    total_qtde: subQ,
     total_valor: subV,
   };
 }

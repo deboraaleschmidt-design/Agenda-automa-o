@@ -49,6 +49,7 @@ export type RetornosPayload = {
   com_historico: RetornoLinha[];
   sem_historico: RetornoLinha[];
   meses_disponiveis: string[];
+  mes_trabalho?: string | null;
 };
 
 function cell(row: unknown[] | undefined, i: number): string {
@@ -143,7 +144,7 @@ export function mesesFromRetornos(lines: RetornoLinha[]): string[] {
     const ym = mesOfRetorno(l);
     if (ym) set.add(ym);
   }
-  return set.size > 0 ? [...set].sort() : ["2026-09", "2026-10", "2026-11"];
+  return [...set].sort();
 }
 
 function mapToSortedItems(counts: Map<string, number>): RetornoOfensorItem[] {
@@ -277,6 +278,6 @@ export function emptyRetornosPayload(mensagem?: string): RetornosPayload {
     ofensor_atendeu: [],
     com_historico: [],
     sem_historico: [],
-    meses_disponiveis: ["2026-09", "2026-10", "2026-11"],
+    meses_disponiveis: [],
   };
 }

@@ -1,4 +1,5 @@
 import { num } from "./painel-parse";
+import type { PgmPayload } from "./pgm-parse";
 
 export type APagarLinha = {
   tecnico: string;
@@ -114,6 +115,13 @@ export type FinancePayload = {
   mes: string;
   segmento: FinanceSegmento;
   meses_disponiveis: string[];
+  mes_trabalho?: string | null;
+  fonte_planilha?: "trabalho" | "fechado";
+  fechado_link?: string | null;
+  fechado_nome?: string | null;
+  pgm_iat?: PgmPayload | null;
+  pgm_neutra?: PgmPayload | null;
+  conferencia_avisos?: string[];
   /** Setores conhecidos + reserva para novos. */
   setores: Array<{ id: FinanceSegmento | string; label: string }>;
   lpu_origem: {
