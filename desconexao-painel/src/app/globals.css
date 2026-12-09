@@ -1982,3 +1982,231 @@ table.data.retornos-ofensor-table td:last-child {
   padding-bottom: 0.25rem !important;
 }
 
+/* —— Seletor ano → menu mês —— */
+.periodo-visao-anos .mes-visao {
+  max-width: none;
+}
+
+.periodo-ano-wrap {
+  position: relative;
+}
+
+.periodo-ano-caret {
+  margin-left: 0.35rem;
+  font-size: 0.7rem;
+  opacity: 0.75;
+}
+
+.mes-visao-btn.is-open {
+  border-color: var(--steel);
+}
+
+.periodo-ano-menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 0.3rem);
+  left: 0;
+  min-width: 9.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.4rem;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-soft);
+}
+
+.periodo-ano-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-family: var(--font-body);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink);
+  padding: 0.4rem 0.55rem;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.periodo-ano-item:hover {
+  background: var(--paper-2);
+}
+
+.periodo-ano-item.is-active {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.periodo-ano-empty {
+  margin: 0;
+  padding: 0.35rem 0.55rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+/* —— Resumo IAT (azul-claro ameno) —— */
+.iat-resumo {
+  --resumo-bg: #eef5fb;
+  --resumo-line: #c5d9eb;
+  --resumo-ink: #1e3a52;
+  --farol-verde: #2f8f63;
+  --farol-amarelo: #c9a227;
+  --farol-vermelho: #c45c4a;
+}
+
+.iat-resumo-lead {
+  background: linear-gradient(135deg, #eef5fb 0%, #f7fafc 70%);
+  border: 1px solid var(--resumo-line);
+  border-radius: var(--radius);
+  padding: 1rem 1.15rem;
+  margin-bottom: 1rem;
+}
+
+.iat-resumo-block {
+  background: #f8fbfe;
+  border-color: var(--resumo-line);
+}
+
+.iat-farol-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.35rem 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.iat-farol-row {
+  display: grid;
+  grid-template-columns: 1.1rem minmax(0, 1fr) auto;
+  gap: 0.65rem;
+  align-items: center;
+  padding: 0.5rem 0.55rem;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+}
+
+.iat-farol-row.is-destaque {
+  background: #e7f1fa;
+  border-color: #b7d0e6;
+}
+
+.iat-farol-dot {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  display: inline-block;
+  background: var(--line);
+}
+
+.iat-farol-verde {
+  background: var(--farol-verde);
+}
+
+.iat-farol-amarelo {
+  background: var(--farol-amarelo);
+}
+
+.iat-farol-vermelho {
+  background: var(--farol-vermelho);
+}
+
+.iat-farol-sem_dados {
+  background: #b8c4d0;
+}
+
+.iat-farol-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
+  min-width: 0;
+}
+
+.iat-farol-meta strong {
+  color: var(--resumo-ink);
+  font-size: 0.92rem;
+}
+
+.iat-farol-tag {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #2a5f86;
+  background: #dceaf5;
+  border-radius: var(--radius);
+  padding: 0.12rem 0.45rem;
+}
+
+.iat-farol-tag.is-alerta {
+  color: #7a3b32;
+  background: #f3e0dc;
+}
+
+.iat-farol-val {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.iat-resumo-chart {
+  padding: 0.5rem 0.85rem 1rem;
+}
+
+.iat-resumo-line {
+  stroke: #6a9cc4;
+  stroke-width: 2.5;
+}
+
+.iat-resumo-dot {
+  fill: #4a7fa8;
+}
+
+.iat-resumo-chart-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 1rem;
+  margin-top: 0.35rem;
+}
+
+.iat-resumo-chart-labels span {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.iat-resumo-chart-labels em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  color: var(--resumo-ink);
+  font-size: 0.8rem;
+}
+
+.iat-tend-arrow {
+  font-size: 0.95rem;
+  text-align: center;
+  width: 1.1rem;
+}
+
+.iat-tend-alta {
+  color: var(--farol-verde);
+}
+
+.iat-tend-baixa {
+  color: var(--farol-vermelho);
+}
+
+.iat-tend-estavel {
+  color: var(--steel);
+}
+
+.iat-tend-sem_dados {
+  color: var(--muted);
+}
+

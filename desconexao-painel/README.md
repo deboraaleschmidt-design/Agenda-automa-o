@@ -28,15 +28,19 @@ Abrir http://127.0.0.1:3000/painel e digitar `dev-local-token` (só quando `PAIN
 - `/financeiro` — Financeiro (Neutra inclui SET/OUT)
 - `/banco` — espelho Postgres (opção A): sync + snapshots mensais
 
-## Período (Mês + Ano + TOTAL)
+## Período (Ano → menu mês)
 
 Todas as páginas de dados usam `PeriodoVisaoSelector`:
 
-- **Ano:** `TOTAL` · `2026` · `2027` (+ anos presentes nos dados)
-- **Mês:** `TOTAL` · `JAN`…`DEZ` (com Ano=TOTAL o mês fica só TOTAL)
-- Query `mes=` aceita `TOTAL` | `YYYY` | `YYYY-MM`
+- Botões de **ano:** `TOTAL` · `2026` · `2027` (+ anos nos dados)
+- Clique no ano abre menu com `TOTAL` e meses (`JAN`…`DEZ`); o botão mostra o mês (ex. `2026 · DEZ`)
+- Query `mes=` continua `TOTAL` | `YYYY` | `YYYY-MM`
 - Retornos filtram pela **data do retorno**
 - Financeiro aplica o período em atividades IAT/Neutra/Desconexão, faturamento e bloco de quinzena exibido
+
+## IAT · Resumo
+
+Primeiro botão de tema do IAT (padrão ao entrar). Faróis de produção / improdutivas / retornos + produtividade mensal e tendência — mesmas fontes de Produção e Retornos; sem dado = “sem dados”.
 
 ## Exportação — viabilidade
 

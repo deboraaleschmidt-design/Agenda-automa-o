@@ -1,6 +1,11 @@
 "use client";
 
-export type IatAba = "producao" | "retornos" | "pgm" | "historico-tecnico";
+export type IatAba =
+  | "resumo"
+  | "producao"
+  | "retornos"
+  | "pgm"
+  | "historico-tecnico";
 export type NeutraAba = "producao" | "pgm";
 
 type Props =
@@ -16,6 +21,7 @@ type Props =
     };
 
 const IAT_ABAS: Array<{ id: IatAba; label: string }> = [
+  { id: "resumo", label: "Resumo" },
   { id: "producao", label: "Produção" },
   { id: "retornos", label: "Retornos" },
   { id: "pgm", label: "PGM IAT (Pagamento PJ)" },
