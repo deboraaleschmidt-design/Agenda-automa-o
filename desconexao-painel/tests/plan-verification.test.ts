@@ -27,11 +27,16 @@ import {
   parsePgmLiveSheet,
   summarizeAmAx,
 } from "../src/lib/pgm-parse";
+import { isDesligado } from "../src/lib/iat-desligados";
 import {
+  comProducaoNoPeriodo,
+  dedupeMeses,
   farolImprodutivas,
   farolProducao,
   farolRetornos,
   mesesComparacao,
+  mesesDoAno,
+  tendenciaProd,
 } from "../src/lib/iat-resumo";
 import {
   mesesFromRetornos,
@@ -303,13 +308,17 @@ test("retornos-parse: acumulado e meses_disponiveis dinâmicos", () => {
   assert.deepEqual(meses, ["2026-11", "2026-12"]);
 });
 
-test("iat-resumo: faróis produção / improdutivas / retornos sem inventar zero", () => {
+test("iat-resumo: faróis, dedupe, parcial, desligados e sem 0 inventado", () => {
   const rows = [
     { tecnico: "Ana", base: "CANOAS", produtivas: 100, improdutivas: 10 },
     { tecnico: "Bruno", base: "CANOAS", produtivas: 90, improdutivas: 10 },
     { tecnico: "Carla", base: "CANOAS", produtivas: 50, improdutivas: 50 },
+    { tecnico: "Zero", base: "CANOAS", produtivas: 0, improdutivas: 0 },
   ];
+  assert.equal(comProducaoNoPeriodo(rows).length, 3);
+
   const prod = farolProducao(rows);
+  assert.equal(prod.length, 3);
   assert.equal(prod[0].tecnico, "Ana");
   assert.equal(prod[0].destaqueMax, true);
   assert.equal(prod[0].nivel, "verde");
@@ -319,15 +328,26 @@ test("iat-resumo: faróis produção / improdutivas / retornos sem inventar zero
   assert.equal(carla!.rotulo, "oportunidade de melhoria");
 
   const improd = farolImprodutivas(rows);
+  assert.equal(improd[0].tecnico, "Carla"); // % desc
   const carlaImp = improd.find((r) => r.tecnico === "Carla");
   assert.ok(carlaImp);
   assert.equal(carlaImp!.destaqueMax, true);
   assert.equal(carlaImp!.nivel, "vermelho");
 
-  const ret = farolRetornos(rows, [
-    { tecnico: "Carla", retornos: 20 },
-    { tecnico: "Ana", retornos: 2 },
-  ]);
+  const retSemFonte = farolRetornos(rows, [], {
+    periodoTemRetornosNaFonte: false,
+  });
+  assert.ok(retSemFonte.every((r) => r.taxa === null));
+
+  const ret = farolRetornos(
+    rows,
+    [
+      { tecnico: "Carla", retornos: 20 },
+      { tecnico: "Ana", retornos: 2 },
+    ],
+    { periodoTemRetornosNaFonte: true },
+  );
+  assert.equal(ret[0].tecnico, "Carla"); // % desc
   const carlaRet = ret.find((r) => r.tecnico === "Carla");
   assert.ok(carlaRet);
   assert.equal(carlaRet!.destaqueMax, true);
@@ -336,7 +356,59 @@ test("iat-resumo: faróis produção / improdutivas / retornos sem inventar zero
   const empty = farolProducao([]);
   assert.equal(empty.length, 0);
 
+  assert.deepEqual(
+    mesesDoAno("2026", ["2026-11", "2026-12", "2026-11", "2026-09"]),
+    ["2026-09", "2026-11", "2026-12"],
+  );
+  assert.deepEqual(dedupeMeses(["2026-11", "202611", "2026-11"]), ["2026-11"]);
+
   const cmp = mesesComparacao("TOTAL", ["2026-09", "2026-10", "2026-11"]);
   assert.equal(cmp.atual, "2026-11");
   assert.equal(cmp.anterior, "2026-10");
+
+  const tendParcial = tendenciaProd(
+    [
+      {
+        tecnico: "Ana",
+        base: "CANOAS",
+        produtivas: 40,
+        improdutivas: 0,
+        diasTrabalhados: 10,
+      },
+    ],
+    [
+      {
+        tecnico: "Ana",
+        base: "CANOAS",
+        produtivas: 100,
+        improdutivas: 0,
+        diasTrabalhados: 20,
+      },
+    ],
+    { mesParcial: true },
+  );
+  assert.equal(tendParcial[0].direcao, "parcial");
+  assert.equal(tendParcial[0].parcial, true);
+
+  const tendFechado = tendenciaProd(
+    [{ tecnico: "Ana", base: "CANOAS", produtivas: 40, improdutivas: 0 }],
+    [{ tecnico: "Ana", base: "CANOAS", produtivas: 100, improdutivas: 0 }],
+    { mesParcial: false },
+  );
+  assert.equal(tendFechado[0].direcao, "baixa");
+
+  // Só quem tem produção no mês atual entra na tendência
+  const tendFiltro = tendenciaProd(
+    [{ tecnico: "Ana", base: "CANOAS", produtivas: 10, improdutivas: 0 }],
+    [
+      { tecnico: "Ana", base: "CANOAS", produtivas: 10, improdutivas: 0 },
+      { tecnico: "Deivison", base: "CANOAS", produtivas: 50, improdutivas: 0 },
+    ],
+  );
+  assert.equal(tendFiltro.length, 1);
+  assert.equal(tendFiltro[0].tecnico, "Ana");
+
+  assert.equal(isDesligado("MARCUS VINICIUS FRANZ DOS SANTOS"), true);
+  assert.equal(isDesligado("Deivison Luis Rosa da Silva"), true);
+  assert.equal(isDesligado("Ana Silva"), false);
 });

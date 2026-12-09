@@ -2146,6 +2146,16 @@ table.data.retornos-ofensor-table td:last-child {
   background: #f3e0dc;
 }
 
+.iat-farol-tag.is-desligado {
+  color: #4a5560;
+  background: #e4e8ec;
+}
+
+.iat-farol-tag.is-parcial {
+  color: #5a6570;
+  background: #dde3e9;
+}
+
 .iat-farol-val {
   font-family: var(--font-mono);
   font-size: 0.85rem;
@@ -2208,5 +2218,9 @@ table.data.retornos-ofensor-table td:last-child {
 
 .iat-tend-sem_dados {
   color: var(--muted);
+}
+
+.iat-tend-parcial {
+  color: #6b7785;
 }
 

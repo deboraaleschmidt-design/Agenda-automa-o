@@ -1,6 +1,8 @@
 /** Faróis e séries do Resumo IAT — só a partir de ranking/retornos reais. */
 
+import type { IatBlock } from "./iat-parse";
 import {
+  daysInMonth,
   isAnoOnly,
   isMesYm,
   isTotal,
@@ -17,6 +19,8 @@ export type TechProducao = {
   base: string;
   produtivas: number;
   improdutivas: number;
+  /** Dias com atividade (prod ou improd > 0); opcional p/ tendência parcial. */
+  diasTrabalhados?: number | null;
 };
 
 export type FarolProducaoRow = {
@@ -34,19 +38,30 @@ export type FarolTaxaRow = {
   base: string;
   numerador: number;
   denominador: number;
+  /** null = sem dados (nunca inventar 0%). */
   taxa: number | null;
   mediaEquipe: number | null;
   nivel: FarolNivel;
   destaqueMax: boolean;
+  /** true quando o numerador veio da fonte; false/undefined se taxa null. */
+  taxaConfirmada?: boolean;
 };
 
-export type TendenciaDir = "alta" | "baixa" | "estavel" | "sem_dados";
+export type TendenciaDir =
+  | "alta"
+  | "baixa"
+  | "estavel"
+  | "parcial"
+  | "sem_dados";
 
 export type TendenciaTech = {
   tecnico: string;
   atual: number | null;
   anterior: number | null;
+  /** Variação usada na ordenação (atual − anterior na métrica do modo). */
+  variacao: number | null;
   direcao: TendenciaDir;
+  parcial: boolean;
 };
 
 export type PontoMensal = {
@@ -55,41 +70,38 @@ export type PontoMensal = {
   produtivas: number | null;
 };
 
-/** Média aritmética de produtivas entre técnicos com dado (total > 0). */
+/** Só técnicos com alguma atividade no período (prod + improd > 0). */
+export function comProducaoNoPeriodo(rows: TechProducao[]): TechProducao[] {
+  return rows.filter((r) => r.produtivas + r.improdutivas > 0);
+}
+
+/** Média aritmética de produtivas entre técnicos com dado. */
 export function mediaProdutivas(rows: TechProducao[]): number | null {
-  const withData = rows.filter((r) => r.produtivas + r.improdutivas > 0);
+  const withData = comProducaoNoPeriodo(rows);
   if (withData.length === 0) return null;
   return withData.reduce((s, r) => s + r.produtivas, 0) / withData.length;
 }
 
 export function farolProducao(rows: TechProducao[]): FarolProducaoRow[] {
-  const media = mediaProdutivas(rows);
-  if (media === null) {
-    return rows.map((r) => ({
-      tecnico: r.tecnico,
-      base: r.base,
-      produtivas: r.produtivas,
-      mediaEquipe: null,
-      nivel: "sem_dados" as const,
-      destaqueMax: false,
-    }));
-  }
+  const list = comProducaoNoPeriodo(rows);
+  const media = mediaProdutivas(list);
+  if (media === null) return [];
 
   let maxProd = -1;
-  for (const r of rows) {
+  for (const r of list) {
     if (r.produtivas > maxProd) maxProd = r.produtivas;
   }
 
-  return [...rows]
+  return [...list]
     .sort(
       (a, b) =>
-        b.produtivas - a.produtivas || a.tecnico.localeCompare(b.tecnico, "pt-BR"),
+        b.produtivas - a.produtivas ||
+        a.tecnico.localeCompare(b.tecnico, "pt-BR"),
     )
     .map((r) => {
-      const temDado = r.produtivas + r.improdutivas > 0;
       let nivel: FarolNivel = "sem_dados";
       let rotulo: string | undefined;
-      if (temDado && media > 0) {
+      if (media > 0) {
         const ratio = r.produtivas / media;
         if (ratio >= 1) nivel = "verde";
         else if (ratio >= 0.85) nivel = "amarelo";
@@ -97,8 +109,8 @@ export function farolProducao(rows: TechProducao[]): FarolProducaoRow[] {
           nivel = "vermelho";
           rotulo = "oportunidade de melhoria";
         }
-      } else if (temDado && media === 0) {
-        nivel = r.produtivas >= 0 ? "verde" : "sem_dados";
+      } else {
+        nivel = "verde";
       }
       return {
         tecnico: r.tecnico,
@@ -106,18 +118,18 @@ export function farolProducao(rows: TechProducao[]): FarolProducaoRow[] {
         produtivas: r.produtivas,
         mediaEquipe: media,
         nivel,
-        destaqueMax: temDado && maxProd >= 0 && r.produtivas === maxProd && maxProd > 0,
+        destaqueMax: maxProd > 0 && r.produtivas === maxProd,
         rotulo,
       };
     });
 }
 
-/** % improdutivas = improd / (prod + improd). Farol: verde ≤ média; amarelo ≤ 1,25×; vermelho > 1,25×. */
+/** % improdutivas = improd / (prod + improd). Ordena por % desc. */
 export function farolImprodutivas(rows: TechProducao[]): FarolTaxaRow[] {
+  const list = comProducaoNoPeriodo(rows);
   const taxas: Array<TechProducao & { taxa: number; den: number }> = [];
-  for (const r of rows) {
+  for (const r of list) {
     const den = r.produtivas + r.improdutivas;
-    if (den <= 0) continue;
     taxas.push({ ...r, taxa: r.improdutivas / den, den });
   }
   const media =
@@ -126,31 +138,26 @@ export function farolImprodutivas(rows: TechProducao[]): FarolTaxaRow[] {
       : taxas.reduce((s, t) => s + t.taxa, 0) / taxas.length;
 
   let maxImp = -1;
-  for (const r of rows) {
+  for (const r of list) {
     if (r.improdutivas > maxImp) maxImp = r.improdutivas;
   }
 
-  return [...rows]
-    .sort(
-      (a, b) =>
-        b.improdutivas - a.improdutivas ||
-        a.tecnico.localeCompare(b.tecnico, "pt-BR"),
-    )
+  return taxas
     .map((r) => {
-      const den = r.produtivas + r.improdutivas;
-      if (den <= 0 || media === null) {
+      if (media === null) {
         return {
           tecnico: r.tecnico,
           base: r.base,
           numerador: r.improdutivas,
-          denominador: den,
-          taxa: null,
-          mediaEquipe: media,
+          denominador: r.den,
+          taxa: null as number | null,
+          mediaEquipe: null as number | null,
           nivel: "sem_dados" as const,
           destaqueMax: false,
+          taxaConfirmada: false,
         };
       }
-      const taxa = r.improdutivas / den;
+      const taxa = r.taxa;
       let nivel: FarolNivel = "verde";
       if (taxa > media * 1.25) nivel = "vermelho";
       else if (taxa > media) nivel = "amarelo";
@@ -158,13 +165,19 @@ export function farolImprodutivas(rows: TechProducao[]): FarolTaxaRow[] {
         tecnico: r.tecnico,
         base: r.base,
         numerador: r.improdutivas,
-        denominador: den,
+        denominador: r.den,
         taxa,
         mediaEquipe: media,
         nivel,
         destaqueMax: maxImp > 0 && r.improdutivas === maxImp,
+        taxaConfirmada: true,
       };
-    });
+    })
+    .sort(
+      (a, b) =>
+        (b.taxa ?? -1) - (a.taxa ?? -1) ||
+        a.tecnico.localeCompare(b.tecnico, "pt-BR"),
+    );
 }
 
 export type TechRetorno = {
@@ -172,14 +185,45 @@ export type TechRetorno = {
   retornos: number;
 };
 
+/** Casa nome do ranking com ofensor (exato ou contido). */
+export function matchRetornosCount(
+  techNome: string,
+  retMap: Map<string, number>,
+): number | null {
+  const k = foldNome(techNome);
+  if (!k || retMap.size === 0) return null;
+  if (retMap.has(k)) return retMap.get(k)!;
+  let best: { key: string; v: number; score: number } | null = null;
+  for (const [rk, v] of retMap) {
+    if (!rk) continue;
+    let score = 0;
+    if (rk === k) score = 3;
+    else if (rk.includes(k) || k.includes(rk)) score = 2;
+    else {
+      const parts = k.split(" ").filter((p) => p.length > 2);
+      const hit = parts.filter((p) => rk.includes(p)).length;
+      if (parts.length >= 2 && hit >= Math.min(2, parts.length)) score = 1;
+    }
+    if (score > 0 && (!best || score > best.score)) {
+      best = { key: rk, v, score };
+    }
+  }
+  return best ? best.v : null;
+}
+
 /**
- * Taxa de retorno = retornos / (prod + improd) do mesmo técnico no período.
- * Lista = técnicos da produção (já filtrados por base); retornos só por nome.
+ * Taxa de retorno = retornos / (prod + improd).
+ * Sem casamento com a fonte de retornos do período → taxa null («sem dados»), nunca 0% inventado.
+ * Ordena por % desc.
  */
 export function farolRetornos(
   producao: TechProducao[],
   retornos: TechRetorno[],
+  opts?: { periodoTemRetornosNaFonte: boolean },
 ): FarolTaxaRow[] {
+  const list = comProducaoNoPeriodo(producao);
+  const temFonte = opts?.periodoTemRetornosNaFonte === true;
+
   const retMap = new Map<string, number>();
   for (const r of retornos) {
     const k = foldNome(r.tecnico);
@@ -187,73 +231,77 @@ export function farolRetornos(
     retMap.set(k, (retMap.get(k) || 0) + r.retornos);
   }
 
+  if (!temFonte || list.length === 0) {
+    return list.map((prod) => ({
+      tecnico: prod.tecnico,
+      base: prod.base,
+      numerador: 0,
+      denominador: prod.produtivas + prod.improdutivas,
+      taxa: null,
+      mediaEquipe: null,
+      nivel: "sem_dados" as const,
+      destaqueMax: false,
+      taxaConfirmada: false,
+    }));
+  }
+
   const draft: Array<{
     tecnico: string;
     base: string;
     retornos: number;
     den: number;
-    taxa: number | null;
+    taxa: number;
   }> = [];
-  const taxasValidas: number[] = [];
 
-  for (const prod of producao) {
-    const key = foldNome(prod.tecnico);
-    const ret = retMap.get(key) || 0;
+  for (const prod of list) {
     const den = prod.produtivas + prod.improdutivas;
-    if (den <= 0) {
-      draft.push({
-        tecnico: prod.tecnico,
-        base: prod.base,
-        retornos: ret,
-        den: 0,
-        taxa: null,
-      });
-    } else {
-      const taxa = ret / den;
-      draft.push({
-        tecnico: prod.tecnico,
-        base: prod.base,
-        retornos: ret,
-        den,
-        taxa,
-      });
-      taxasValidas.push(taxa);
-    }
+    const matched = matchRetornosCount(prod.tecnico, retMap);
+    // Sem linha no ofensor = 0 retornos confirmado (fonte do período não vazia).
+    const ret = matched === null ? 0 : matched;
+    draft.push({
+      tecnico: prod.tecnico,
+      base: prod.base,
+      retornos: ret,
+      den,
+      taxa: ret / den,
+    });
   }
 
   const media =
-    taxasValidas.length === 0
+    draft.length === 0
       ? null
-      : taxasValidas.reduce((s, t) => s + t, 0) / taxasValidas.length;
+      : draft.reduce((s, t) => s + t.taxa, 0) / draft.length;
 
   let maxRet = -1;
   for (const d of draft) {
     if (d.retornos > maxRet) maxRet = d.retornos;
   }
 
-  const rows: FarolTaxaRow[] = draft.map((d) => {
-    let nivel: FarolNivel = "sem_dados";
-    if (d.taxa !== null && media !== null) {
-      if (d.taxa > media * 1.25) nivel = "vermelho";
-      else if (d.taxa > media) nivel = "amarelo";
-      else nivel = "verde";
-    }
-    return {
-      tecnico: d.tecnico,
-      base: d.base,
-      numerador: d.retornos,
-      denominador: d.den,
-      taxa: d.taxa,
-      mediaEquipe: media,
-      nivel,
-      destaqueMax: maxRet > 0 && d.retornos === maxRet,
-    };
-  });
-
-  return rows.sort(
-    (a, b) =>
-      b.numerador - a.numerador || a.tecnico.localeCompare(b.tecnico, "pt-BR"),
-  );
+  return draft
+    .map((d) => {
+      let nivel: FarolNivel = "sem_dados";
+      if (media !== null) {
+        if (d.taxa > media * 1.25) nivel = "vermelho";
+        else if (d.taxa > media) nivel = "amarelo";
+        else nivel = "verde";
+      }
+      return {
+        tecnico: d.tecnico,
+        base: d.base,
+        numerador: d.retornos,
+        denominador: d.den,
+        taxa: d.taxa,
+        mediaEquipe: media,
+        nivel,
+        destaqueMax: maxRet > 0 && d.retornos === maxRet,
+        taxaConfirmada: true,
+      };
+    })
+    .sort(
+      (a, b) =>
+        (b.taxa ?? -1) - (a.taxa ?? -1) ||
+        a.tecnico.localeCompare(b.tecnico, "pt-BR"),
+    );
 }
 
 export function foldNome(s: string): string {
@@ -275,41 +323,161 @@ function isLabelEspecial(s: string): boolean {
   );
 }
 
+/** Conta dias com atividade a partir dos blocos IAT (prod ∪ improd). */
+export function diasTrabalhadosPorTecnico(
+  blocos: IatBlock[] | undefined,
+  baseFilter: string,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!blocos?.length) return out;
+
+  const daySets = new Map<string, Set<number>>();
+  for (const b of blocos) {
+    if (baseFilter !== "TOTAL") {
+      const ok =
+        b.base === baseFilter ||
+        (baseFilter === "PORTO ALEGRE" &&
+          b.base.toUpperCase().includes("PORTO"));
+      if (!ok) continue;
+    }
+    for (const t of b.tecnicos) {
+      const key = foldNome(t.tecnico);
+      if (!key) continue;
+      let set = daySets.get(key);
+      if (!set) {
+        set = new Set();
+        daySets.set(key, set);
+      }
+      t.dias.forEach((v, i) => {
+        if (v > 0) set!.add(i);
+      });
+      if (!out.has(key)) {
+        // guarda nome canônico via primeiro visto — Map separado
+      }
+    }
+  }
+  for (const [key, set] of daySets) {
+    out.set(key, set.size);
+  }
+  return out;
+}
+
+export function anexarDiasTrabalhados(
+  rows: TechProducao[],
+  diasMap: Map<string, number>,
+): TechProducao[] {
+  return rows.map((r) => ({
+    ...r,
+    diasTrabalhados: diasMap.get(foldNome(r.tecnico)) ?? null,
+  }));
+}
+
+/** YM de referência "hoje" em America/Sao_Paulo. */
+export function ymHojeSaoPaulo(now = new Date()): string {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const parts = fmt.formatToParts(now);
+  const y = parts.find((p) => p.type === "year")?.value;
+  const m = parts.find((p) => p.type === "month")?.value;
+  return `${y}-${m}`;
+}
+
+export function diaHojeSaoPaulo(now = new Date()): number {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+  });
+  return Number(fmt.format(now));
+}
+
+export function mesEmAndamento(
+  ymAtual: string | null,
+  now = new Date(),
+): boolean {
+  if (!ymAtual || !isMesYm(ymAtual)) return false;
+  return ymAtual === ymHojeSaoPaulo(now);
+}
+
+/**
+ * Tendência: só técnicos com produção no mês atual.
+ * Mês em andamento: compara média/dia; queda → «parcial» (cinza), não vermelho.
+ * Mês fechado: regra absoluta de produtivas.
+ * Ordena por variação desc.
+ */
 export function tendenciaProd(
   atual: TechProducao[],
   anterior: TechProducao[] | null,
+  opts?: { mesParcial?: boolean },
 ): TendenciaTech[] {
-  if (!anterior) {
-    return atual.map((a) => ({
-      tecnico: a.tecnico,
-      atual: a.produtivas + a.improdutivas > 0 ? a.produtivas : null,
-      anterior: null,
-      direcao: "sem_dados" as const,
-    }));
-  }
-  const prev = new Map(anterior.map((a) => [foldNome(a.tecnico), a]));
-  const nomes = new Set([
-    ...atual.map((a) => foldNome(a.tecnico)),
-    ...anterior.map((a) => foldNome(a.tecnico)),
-  ]);
+  const list = comProducaoNoPeriodo(atual);
+  const parcial = opts?.mesParcial === true;
+  const prev = new Map(
+    (anterior || []).map((a) => [foldNome(a.tecnico), a] as const),
+  );
+
   const out: TendenciaTech[] = [];
-  for (const key of nomes) {
-    const a = atual.find((x) => foldNome(x.tecnico) === key);
-    const b = prev.get(key);
-    const tecnico = a?.tecnico || b?.tecnico || key;
-    const av =
-      a && a.produtivas + a.improdutivas > 0 ? a.produtivas : null;
-    const bv =
+  for (const a of list) {
+    const b = prev.get(foldNome(a.tecnico));
+    const avProd =
+      a.produtivas + a.improdutivas > 0 ? a.produtivas : null;
+    const bvProd =
       b && b.produtivas + b.improdutivas > 0 ? b.produtivas : null;
+
+    if (parcial) {
+      const diasA = a.diasTrabalhados && a.diasTrabalhados > 0 ? a.diasTrabalhados : null;
+      const diasB =
+        b?.diasTrabalhados && b.diasTrabalhados > 0 ? b.diasTrabalhados : null;
+      const mediaA =
+        avProd !== null && diasA ? avProd / diasA : null;
+      const mediaB =
+        bvProd !== null && diasB ? bvProd / diasB : null;
+      let direcao: TendenciaDir = "sem_dados";
+      let variacao: number | null = null;
+      if (mediaA !== null && mediaB !== null) {
+        variacao = mediaA - mediaB;
+        if (mediaA > mediaB) direcao = "alta";
+        else if (mediaA < mediaB) direcao = "parcial";
+        else direcao = "estavel";
+      }
+      out.push({
+        tecnico: a.tecnico,
+        atual: mediaA,
+        anterior: mediaB,
+        variacao,
+        direcao,
+        parcial: true,
+      });
+      continue;
+    }
+
     let direcao: TendenciaDir = "sem_dados";
-    if (av !== null && bv !== null) {
-      if (av > bv) direcao = "alta";
-      else if (av < bv) direcao = "baixa";
+    let variacao: number | null = null;
+    if (avProd !== null && bvProd !== null) {
+      variacao = avProd - bvProd;
+      if (avProd > bvProd) direcao = "alta";
+      else if (avProd < bvProd) direcao = "baixa";
       else direcao = "estavel";
     }
-    out.push({ tecnico, atual: av, anterior: bv, direcao });
+    out.push({
+      tecnico: a.tecnico,
+      atual: avProd,
+      anterior: bvProd,
+      variacao,
+      direcao,
+      parcial: false,
+    });
   }
-  return out.sort((a, b) => a.tecnico.localeCompare(b.tecnico, "pt-BR"));
+
+  return out.sort(
+    (a, b) =>
+      (b.variacao ?? Number.NEGATIVE_INFINITY) -
+        (a.variacao ?? Number.NEGATIVE_INFINITY) ||
+      a.tecnico.localeCompare(b.tecnico, "pt-BR"),
+  );
 }
 
 /** Ano da série mensal a partir do filtro atual. */
@@ -319,10 +487,7 @@ export function anoDaSerie(
 ): string | null {
   const p = parsePeriodo(periodo);
   if (p.kind === "ano" || p.kind === "mes") return p.ano;
-  const sorted = [...mesesDisponiveis]
-    .map((m) => normalizeMesParam(m))
-    .filter((m) => isMesYm(m))
-    .sort();
+  const sorted = dedupeMeses(mesesDisponiveis);
   if (sorted.length === 0) return null;
   return sorted[sorted.length - 1].slice(0, 4);
 }
@@ -332,10 +497,7 @@ export function mesesComparacao(
   periodo: string,
   mesesDisponiveis: string[],
 ): { atual: string | null; anterior: string | null } {
-  const fonte = [...mesesDisponiveis]
-    .map((m) => normalizeMesParam(m))
-    .filter((m) => isMesYm(m))
-    .sort();
+  const fonte = dedupeMeses(mesesDisponiveis);
   const p = normalizeMesParam(periodo);
 
   if (isMesYm(p)) {
@@ -349,7 +511,6 @@ export function mesesComparacao(
     return { atual: p, anterior: prevCalendarYm(p) };
   }
 
-  // TOTAL ou ano: último mês com dados (no ano, se ano) vs anterior
   let pool = fonte;
   if (isAnoOnly(p)) pool = fonte.filter((m) => m.startsWith(`${p}-`));
   if (pool.length === 0) return { atual: null, anterior: null };
@@ -368,14 +529,21 @@ export function prevCalendarYm(ym: string): string | null {
   return `${y}-${pad2(m - 1)}`;
 }
 
+/** Meses YYYY-MM do ano, deduplicados e ordenados. */
 export function mesesDoAno(
   ano: string,
   mesesDisponiveis: string[],
 ): string[] {
-  return [...mesesDisponiveis]
-    .map((m) => normalizeMesParam(m))
-    .filter((m) => isMesYm(m) && m.startsWith(`${ano}-`))
-    .sort();
+  return dedupeMeses(mesesDisponiveis).filter((m) => m.startsWith(`${ano}-`));
+}
+
+export function dedupeMeses(mesesDisponiveis: string[]): string[] {
+  const set = new Set<string>();
+  for (const raw of mesesDisponiveis) {
+    const n = normalizeMesParam(String(raw || ""));
+    if (isMesYm(n)) set.add(n);
+  }
+  return [...set].sort();
 }
 
 export function labelYmCurto(ym: string): string {
@@ -394,9 +562,17 @@ export function fmtPct(n: number | null): string {
 
 export function fmtNum(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "sem dados";
-  return n.toLocaleString("pt-BR");
+  return n.toLocaleString("pt-BR", {
+    maximumFractionDigits: 2,
+  });
 }
 
 export function isPeriodoTotal(periodo: string): boolean {
   return isTotal(periodo);
+}
+
+/** Dias do mês anterior (fechado) para média diária — fallback se blocos sem dia. */
+export function diasNoMesYm(ym: string): number | null {
+  if (!isMesYm(ym)) return null;
+  return daysInMonth(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)));
 }
