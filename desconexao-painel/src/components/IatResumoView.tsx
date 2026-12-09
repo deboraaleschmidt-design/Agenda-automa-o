@@ -1,29 +1,35 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isDesligado } from "../lib/iat-desligados";
 import type { IatBase, IatPayload } from "../lib/iat-parse";
 import {
+  anexarDiasTrabalhados,
   anoDaSerie,
+  comProducaoNoPeriodo,
+  dedupeMeses,
+  diasTrabalhadosPorTecnico,
   farolImprodutivas,
   farolProducao,
   farolRetornos,
   fmtNum,
   fmtPct,
   labelYmCurto,
+  mesEmAndamento,
   mesesComparacao,
   mesesDoAno,
   tendenciaProd,
   type FarolNivel,
   type TechProducao,
+  type TendenciaDir,
 } from "../lib/iat-resumo";
-import { labelPeriodo } from "../lib/periodo";
+import { labelPeriodo, ymMatchesPeriodo } from "../lib/periodo";
 import {
   buildOfensorResumo,
   mesOfRetorno,
   type RetornoLinha,
   type RetornosPayload,
 } from "../lib/retornos-parse";
-import { ymMatchesPeriodo } from "../lib/periodo";
 
 type Props = {
   mes: string;
@@ -37,12 +43,16 @@ function filterRanking(
   base: IatBase,
 ): TechProducao[] {
   const list = ranking || [];
-  if (base === "TOTAL") return list;
-  return list.filter(
-    (r) =>
-      r.base === base ||
-      (base === "PORTO ALEGRE" && r.base.toUpperCase().includes("PORTO")),
-  );
+  const byBase =
+    base === "TOTAL"
+      ? list
+      : list.filter(
+          (r) =>
+            r.base === base ||
+            (base === "PORTO ALEGRE" &&
+              r.base.toUpperCase().includes("PORTO")),
+        );
+  return comProducaoNoPeriodo(byBase);
 }
 
 function filterRetornosMes(lines: RetornoLinha[], mes: string): RetornoLinha[] {
@@ -51,6 +61,12 @@ function filterRetornosMes(lines: RetornoLinha[], mes: string): RetornoLinha[] {
     if (!ym) return mes.trim().toUpperCase() === "TOTAL";
     return ymMatchesPeriodo(ym, mes);
   });
+}
+
+function clusterLabel(base: IatBase): string {
+  if (base === "CANOAS") return "Cluster Canoas";
+  if (base === "PORTO ALEGRE") return "Cluster Porto Alegre";
+  return "Total";
 }
 
 function FarolDot({ nivel }: { nivel: FarolNivel }) {
@@ -63,36 +79,59 @@ function FarolDot({ nivel }: { nivel: FarolNivel }) {
   );
 }
 
+function DesligadoTag({ nome }: { nome: string }) {
+  if (!isDesligado(nome)) return null;
+  return <span className="iat-farol-tag is-desligado">desligado</span>;
+}
+
 function SparkLine({
   points,
 }: {
   points: Array<{ ym: string; label: string; value: number | null }>;
 }) {
-  const vals = points
+  const unique = useMemo(() => {
+    const seen = new Set<string>();
+    const out: typeof points = [];
+    for (const p of points) {
+      if (seen.has(p.ym)) continue;
+      seen.add(p.ym);
+      out.push(p);
+    }
+    return out;
+  }, [points]);
+
+  const vals = unique
     .map((p) => p.value)
     .filter((v): v is number => v !== null && Number.isFinite(v));
   if (vals.length === 0) {
     return <p className="painel-foot">sem dados</p>;
   }
   const max = Math.max(...vals, 1);
-  const w = Math.max(280, points.length * 48);
+  const w = Math.max(280, unique.length * 48);
   const h = 120;
   const pad = 16;
-  const coords = points.map((p, i) => {
-    const x = pad + (i * (w - pad * 2)) / Math.max(points.length - 1, 1);
+  const coords = unique.map((p, i) => {
+    const x = pad + (i * (w - pad * 2)) / Math.max(unique.length - 1, 1);
     const y =
       p.value === null
         ? null
-        : h - pad - ((p.value / max) * (h - pad * 2));
+        : h - pad - (p.value / max) * (h - pad * 2);
     return { ...p, x, y };
   });
   const path = coords
     .filter((c) => c.y !== null)
-    .map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${(c.y as number).toFixed(1)}`)
+    .map(
+      (c, i) =>
+        `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${(c.y as number).toFixed(1)}`,
+    )
     .join(" ");
 
   return (
-    <div className="iat-resumo-chart" role="img" aria-label="Produtividade mensal TCI">
+    <div
+      className="iat-resumo-chart"
+      role="img"
+      aria-label="Produtividade mensal TCI"
+    >
       <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h}>
         <path d={path} className="iat-resumo-line" fill="none" />
         {coords.map((c) =>
@@ -108,7 +147,7 @@ function SparkLine({
         )}
       </svg>
       <div className="iat-resumo-chart-labels">
-        {points.map((p) => (
+        {unique.map((p) => (
           <span key={p.ym}>
             {p.label}
             <em>{p.value === null ? "sem dados" : fmtNum(p.value)}</em>
@@ -119,6 +158,14 @@ function SparkLine({
   );
 }
 
+function tendGlyph(dir: TendenciaDir): string {
+  if (dir === "alta") return "▲";
+  if (dir === "baixa") return "▼";
+  if (dir === "estavel") return "●";
+  if (dir === "parcial") return "◐";
+  return "—";
+}
+
 export default function IatResumoView({
   mes,
   base,
@@ -126,6 +173,8 @@ export default function IatResumoView({
   refreshSignal = 0,
 }: Props) {
   const [data, setData] = useState<IatPayload | null>(null);
+  /** Payload do mês da tendência quando o filtro não é YYYY-MM (TOTAL/ano). */
+  const [trendAtualData, setTrendAtualData] = useState<IatPayload | null>(null);
   const [prevData, setPrevData] = useState<IatPayload | null>(null);
   const [series, setSeries] = useState<
     Array<{ ym: string; produtivas: number | null }>
@@ -184,16 +233,31 @@ export default function IatResumoView({
         setData(iat);
         setRetornos(ret);
 
-        const mesesUnion = [
+        const mesesUnion = dedupeMeses([
           ...(iat.meses_disponiveis || []),
           ...(ret.meses_disponiveis || []),
-        ];
+        ]);
         if (onMesesDisponiveis && mesesUnion.length) {
           onMesesDisponiveis(mesesUnion);
         }
 
         const cmp = mesesComparacao(mes, mesesUnion);
-        if (cmp.anterior && cmp.anterior !== mes) {
+
+        // Tendência: mês de referência (em TOTAL/ano ≠ filtro) + anterior
+        if (cmp.atual && cmp.atual !== mes) {
+          try {
+            const cur = await loadIat(cmp.atual, false);
+            if (seq !== reqSeq.current) return;
+            setTrendAtualData(cur);
+          } catch {
+            if (seq !== reqSeq.current) return;
+            setTrendAtualData(null);
+          }
+        } else {
+          setTrendAtualData(null);
+        }
+
+        if (cmp.anterior) {
           try {
             const prev = await loadIat(cmp.anterior, false);
             if (seq !== reqSeq.current) return;
@@ -214,7 +278,9 @@ export default function IatResumoView({
               try {
                 const payload = await loadIat(ym, false);
                 const rank = filterRanking(payload.ranking, base);
-                if (rank.length === 0) return { ym, produtivas: null as number | null };
+                if (rank.length === 0) {
+                  return { ym, produtivas: null as number | null };
+                }
                 const sum = rank.reduce((s, r) => s + r.produtivas, 0);
                 return { ym, produtivas: sum };
               } catch {
@@ -223,13 +289,22 @@ export default function IatResumoView({
             }),
           );
           if (seq !== reqSeq.current) return;
-          setSeries(mensais);
+          // Dedupe final por ym (defesa)
+          const seen = new Set<string>();
+          const unique: typeof mensais = [];
+          for (const row of mensais) {
+            if (seen.has(row.ym)) continue;
+            seen.add(row.ym);
+            unique.push(row);
+          }
+          setSeries(unique);
         } else {
           setSeries([]);
         }
       } catch (e) {
         if (seq !== reqSeq.current) return;
         setData(null);
+        setTrendAtualData(null);
         setRetornos(null);
         setPrevData(null);
         setSeries([]);
@@ -240,14 +315,24 @@ export default function IatResumoView({
     })();
   }, [base, loadIat, loadRetornos, mes, onMesesDisponiveis, refreshSignal]);
 
-  const ranking = useMemo(
-    () => filterRanking(data?.ranking, base),
-    [data, base],
-  );
-  const rankingPrev = useMemo(
-    () => filterRanking(prevData?.ranking, base),
-    [prevData, base],
-  );
+  const ranking = useMemo(() => {
+    const raw = filterRanking(data?.ranking, base);
+    const dias = diasTrabalhadosPorTecnico(data?.blocos, base);
+    return anexarDiasTrabalhados(raw, dias);
+  }, [data, base]);
+
+  const rankingTendencia = useMemo(() => {
+    const src = trendAtualData || data;
+    const raw = filterRanking(src?.ranking, base);
+    const dias = diasTrabalhadosPorTecnico(src?.blocos, base);
+    return anexarDiasTrabalhados(raw, dias);
+  }, [trendAtualData, data, base]);
+
+  const rankingPrev = useMemo(() => {
+    const raw = filterRanking(prevData?.ranking, base);
+    const dias = diasTrabalhadosPorTecnico(prevData?.blocos, base);
+    return anexarDiasTrabalhados(raw, dias);
+  }, [prevData, base]);
 
   const prodFarol = useMemo(() => farolProducao(ranking), [ranking]);
   const improdFarol = useMemo(() => farolImprodutivas(ranking), [ranking]);
@@ -270,26 +355,41 @@ export default function IatResumoView({
       .map((o) => ({ tecnico: o.label, retornos: o.retornos }));
   }, [retFiltered]);
 
+  const periodoTemRetornos =
+    retornos?.status === "ok" && retFiltered.length > 0;
+
   const retFarol = useMemo(
-    () => farolRetornos(ranking, ofensorPai),
-    [ranking, ofensorPai],
+    () =>
+      farolRetornos(ranking, ofensorPai, {
+        periodoTemRetornosNaFonte: periodoTemRetornos,
+      }),
+    [ranking, ofensorPai, periodoTemRetornos],
   );
 
+  const cmp = useMemo(
+    () =>
+      mesesComparacao(
+        mes,
+        dedupeMeses([
+          ...(data?.meses_disponiveis || []),
+          ...(retornos?.meses_disponiveis || []),
+        ]),
+      ),
+    [mes, data, retornos],
+  );
+
+  const parcial = mesEmAndamento(cmp.atual);
+
   const tendencias = useMemo(
-    () => tendenciaProd(ranking, prevData ? rankingPrev : null),
-    [ranking, rankingPrev, prevData],
+    () =>
+      tendenciaProd(rankingTendencia, prevData ? rankingPrev : null, {
+        mesParcial: parcial,
+      }),
+    [rankingTendencia, rankingPrev, prevData, parcial],
   );
 
   const mediaProd =
     prodFarol.find((r) => r.mediaEquipe !== null)?.mediaEquipe ?? null;
-  const cmp = useMemo(
-    () =>
-      mesesComparacao(mes, [
-        ...(data?.meses_disponiveis || []),
-        ...(retornos?.meses_disponiveis || []),
-      ]),
-    [mes, data, retornos],
-  );
 
   const chartPoints = series.map((s) => ({
     ym: s.ym,
@@ -304,11 +404,11 @@ export default function IatResumoView({
           <p className="ops-kicker">Resumo IAT · faróis da equipe</p>
           <h1 className="ops-title">{labelPeriodo(mes)}</h1>
           <p className="ops-sub">
-            Base {base}
+            {clusterLabel(base)}
             {cmp.atual
               ? ` · tendência ${labelYmCurto(cmp.atual)}${
                   cmp.anterior ? ` vs ${labelYmCurto(cmp.anterior)}` : ""
-                }`
+                }${parcial ? " · parcial" : ""}`
               : ""}
           </p>
         </div>
@@ -322,7 +422,21 @@ export default function IatResumoView({
         </div>
       ) : null}
 
-      <section className="painel-block iat-resumo-block" aria-labelledby="farol-prod">
+      <section
+        className="painel-block iat-resumo-block"
+        aria-labelledby="chart-prod"
+      >
+        <div className="painel-block-head">
+          <h2 id="chart-prod">Produtividade mensal TCI</h2>
+          <span>meses do ano · produtivas</span>
+        </div>
+        <SparkLine points={chartPoints} />
+      </section>
+
+      <section
+        className="painel-block iat-resumo-block"
+        aria-labelledby="farol-prod"
+      >
         <div className="painel-block-head">
           <h2 id="farol-prod">Produção com farol</h2>
           <span>
@@ -346,6 +460,7 @@ export default function IatResumoView({
                 <FarolDot nivel={r.nivel} />
                 <div className="iat-farol-meta">
                   <strong>{r.tecnico}</strong>
+                  <DesligadoTag nome={r.tecnico} />
                   {r.destaqueMax ? (
                     <span className="iat-farol-tag">maior produção</span>
                   ) : null}
@@ -360,14 +475,19 @@ export default function IatResumoView({
         )}
       </section>
 
-      <section className="painel-block iat-resumo-block" aria-labelledby="farol-imp">
+      <section
+        className="painel-block iat-resumo-block"
+        aria-labelledby="farol-imp"
+      >
         <div className="painel-block-head">
           <h2 id="farol-imp">Improdutivas com farol</h2>
           <span>
             média %:{" "}
-            {improdFarol.find((r) => r.mediaEquipe !== null)?.mediaEquipe != null
+            {improdFarol.find((r) => r.mediaEquipe !== null)?.mediaEquipe !=
+            null
               ? fmtPct(
-                  improdFarol.find((r) => r.mediaEquipe !== null)!.mediaEquipe,
+                  improdFarol.find((r) => r.mediaEquipe !== null)!
+                    .mediaEquipe,
                 )
               : "sem dados"}
           </span>
@@ -386,6 +506,7 @@ export default function IatResumoView({
                 <FarolDot nivel={r.nivel} />
                 <div className="iat-farol-meta">
                   <strong>{r.tecnico}</strong>
+                  <DesligadoTag nome={r.tecnico} />
                   {r.destaqueMax ? (
                     <span className="iat-farol-tag">mais improdutivas</span>
                   ) : null}
@@ -401,14 +522,23 @@ export default function IatResumoView({
         )}
       </section>
 
-      <section className="painel-block iat-resumo-block" aria-labelledby="farol-ret">
+      <section
+        className="painel-block iat-resumo-block"
+        aria-labelledby="farol-ret"
+      >
         <div className="painel-block-head">
           <h2 id="farol-ret">Retornos com farol</h2>
           <span>
             média taxa:{" "}
-            {retFarol.find((r) => r.mediaEquipe !== null)?.mediaEquipe != null
-              ? fmtPct(retFarol.find((r) => r.mediaEquipe !== null)!.mediaEquipe)
-              : "sem dados"}
+            {!periodoTemRetornos
+              ? "sem dados"
+              : retFarol.find((r) => r.mediaEquipe !== null)?.mediaEquipe !=
+                  null
+                ? fmtPct(
+                    retFarol.find((r) => r.mediaEquipe !== null)!
+                      .mediaEquipe,
+                  )
+                : "sem dados"}
           </span>
         </div>
         {retFarol.length === 0 ? (
@@ -425,13 +555,14 @@ export default function IatResumoView({
                 <FarolDot nivel={r.nivel} />
                 <div className="iat-farol-meta">
                   <strong>{r.tecnico}</strong>
+                  <DesligadoTag nome={r.tecnico} />
                   {r.destaqueMax ? (
                     <span className="iat-farol-tag">mais retornos</span>
                   ) : null}
                 </div>
                 <span className="iat-farol-val">
                   {r.taxa === null
-                    ? `${fmtNum(r.numerador)} · sem dados`
+                    ? "sem dados"
                     : `${fmtPct(r.taxa)} · ${fmtNum(r.numerador)}`}
                 </span>
               </li>
@@ -440,20 +571,17 @@ export default function IatResumoView({
         )}
       </section>
 
-      <section className="painel-block iat-resumo-block" aria-labelledby="chart-prod">
-        <div className="painel-block-head">
-          <h2 id="chart-prod">Produtividade mensal TCI</h2>
-          <span>meses do ano · produtivas</span>
-        </div>
-        <SparkLine points={chartPoints} />
-      </section>
-
-      <section className="painel-block iat-resumo-block" aria-labelledby="tend-tech">
+      <section
+        className="painel-block iat-resumo-block"
+        aria-labelledby="tend-tech"
+      >
         <div className="painel-block-head">
           <h2 id="tend-tech">Tendência por técnico</h2>
           <span>
             {cmp.atual && cmp.anterior
-              ? `${labelYmCurto(cmp.atual)} vs ${labelYmCurto(cmp.anterior)}`
+              ? `${labelYmCurto(cmp.atual)} vs ${labelYmCurto(cmp.anterior)}${
+                  parcial ? " · média/dia (parcial)" : ""
+                }`
               : "sem dados"}
           </span>
         </div>
@@ -469,16 +597,14 @@ export default function IatResumoView({
                   className={`iat-tend-arrow iat-tend-${t.direcao}`}
                   aria-label={t.direcao}
                 >
-                  {t.direcao === "alta"
-                    ? "▲"
-                    : t.direcao === "baixa"
-                      ? "▼"
-                      : t.direcao === "estavel"
-                        ? "●"
-                        : "—"}
+                  {tendGlyph(t.direcao)}
                 </span>
                 <div className="iat-farol-meta">
                   <strong>{t.tecnico}</strong>
+                  <DesligadoTag nome={t.tecnico} />
+                  {t.direcao === "parcial" ? (
+                    <span className="iat-farol-tag is-parcial">parcial</span>
+                  ) : null}
                 </div>
                 <span className="iat-farol-val">
                   {t.atual === null ? "sem dados" : fmtNum(t.atual)}

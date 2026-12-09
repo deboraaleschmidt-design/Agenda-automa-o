@@ -244,15 +244,15 @@ function IatInner() {
             />
             {aba === "producao" || aba === "resumo" ? (
               <label className="field-month">
-                Base
+                Cluster
                 <select
-                  aria-label="Filtrar base"
+                  aria-label="Filtrar cluster"
                   value={base}
                   onChange={(e) => setBase(e.target.value as IatBase)}
                 >
                   <option value="TOTAL">Total</option>
-                  <option value="CANOAS">Canoas</option>
-                  <option value="PORTO ALEGRE">Porto Alegre</option>
+                  <option value="PORTO ALEGRE">Cluster Porto Alegre</option>
+                  <option value="CANOAS">Cluster Canoas</option>
                 </select>
               </label>
             ) : null}
