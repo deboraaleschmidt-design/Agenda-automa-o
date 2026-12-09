@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AuthGate from "../../components/AuthGate";
 import HistoricoTecnicoView from "../../components/HistoricoTecnicoView";
+import IatResumoView from "../../components/IatResumoView";
 import PeriodoVisaoSelector from "../../components/PeriodoVisaoSelector";
 import PgmView from "../../components/PgmView";
 import RetornosView from "../../components/RetornosView";
@@ -32,17 +33,19 @@ function monthLabel(mes: string): string {
 
 function parseAbaParam(raw: string | null): IatAba {
   const s = (raw || "").trim().toLowerCase();
+  if (s === "producao" || s === "produção") return "producao";
   if (s === "retornos") return "retornos";
   if (s === "pgm" || s === "pgm-iat") return "pgm";
   if (s === "historico-tecnico" || s === "historico") return "historico-tecnico";
-  return "producao";
+  // Sem ?aba= ou resumo → Resumo (página padrão do IAT)
+  return "resumo";
 }
 
 function IatInner() {
   const [data, setData] = useState<IatPayload | null>(null);
   const [pgmData, setPgmData] = useState<PgmPayload | null>(null);
   const [extraMeses, setExtraMeses] = useState<string[]>([]);
-  const [aba, setAba] = useState<IatAba>("producao");
+  const [aba, setAba] = useState<IatAba>("resumo");
   const [base, setBase] = useState<IatBase>("TOTAL");
   const [mes, setMes] = useState("TOTAL");
   const [ready, setReady] = useState(false);
@@ -128,7 +131,7 @@ function IatInner() {
     if (!ready) return;
     const url = new URL(window.location.href);
     url.searchParams.set("mes", mes);
-    if (aba === "producao") url.searchParams.delete("aba");
+    if (aba === "resumo") url.searchParams.delete("aba");
     else url.searchParams.set("aba", aba);
     window.history.replaceState({}, "", url.toString());
 
@@ -190,6 +193,17 @@ function IatInner() {
   const activeFechadoNome =
     aba === "pgm" ? pgmData?.fechado_nome : data?.fechado_nome;
 
+  const abaLabel =
+    aba === "resumo"
+      ? "Resumo"
+      : aba === "producao"
+        ? "Produção"
+        : aba === "pgm"
+          ? "PGM IAT"
+          : aba === "retornos"
+            ? "Retornos"
+            : "Histórico Técnico";
+
   return (
     <div className="painel-page painel-ops">
       <div
@@ -204,7 +218,7 @@ function IatInner() {
           ? data?.fonte === "sheets"
             ? `AO VIVO · T.ESTRATÉGICO · IAT (${data.fonte_planilha === "fechado" ? "FECHADO" : "TESTE ao vivo"})`
             : data?.mensagem || "Aguardando Sheets / D-1"
-          : `AO VIVO · T.ESTRATÉGICO · IAT · ${aba === "pgm" ? "PGM IAT" : aba === "retornos" ? "Retornos" : "Histórico Técnico"}`}
+          : `AO VIVO · T.ESTRATÉGICO · IAT · ${abaLabel}`}
       </div>
       <header className="painel-header">
         <div className="container painel-header-inner">
@@ -228,7 +242,7 @@ function IatInner() {
               mesesDisponiveis={mesesDisponiveis}
               onChange={setMes}
             />
-            {aba === "producao" ? (
+            {aba === "producao" || aba === "resumo" ? (
               <label className="field-month">
                 Base
                 <select
@@ -258,7 +272,14 @@ function IatInner() {
         <div className="container">
           <TemaSubNav tema="iat" abaAtiva={aba} onSelect={setAba} />
 
-          {aba === "retornos" ? (
+          {aba === "resumo" ? (
+            <IatResumoView
+              mes={mes}
+              base={base}
+              onMesesDisponiveis={mergeExtraMeses}
+              refreshSignal={refreshSignal}
+            />
+          ) : aba === "retornos" ? (
             <RetornosView
               mes={mes}
               onMesesDisponiveis={mergeExtraMeses}

@@ -28,6 +28,12 @@ import {
   summarizeAmAx,
 } from "../src/lib/pgm-parse";
 import {
+  farolImprodutivas,
+  farolProducao,
+  farolRetornos,
+  mesesComparacao,
+} from "../src/lib/iat-resumo";
+import {
   mesesFromRetornos,
   parseRetornosSheet,
 } from "../src/lib/retornos-parse";
@@ -295,4 +301,42 @@ test("retornos-parse: acumulado e meses_disponiveis dinâmicos", () => {
   assert.equal(r.sem_historico.length, 1);
   const meses = mesesFromRetornos([...r.com_historico, ...r.sem_historico]);
   assert.deepEqual(meses, ["2026-11", "2026-12"]);
+});
+
+test("iat-resumo: faróis produção / improdutivas / retornos sem inventar zero", () => {
+  const rows = [
+    { tecnico: "Ana", base: "CANOAS", produtivas: 100, improdutivas: 10 },
+    { tecnico: "Bruno", base: "CANOAS", produtivas: 90, improdutivas: 10 },
+    { tecnico: "Carla", base: "CANOAS", produtivas: 50, improdutivas: 50 },
+  ];
+  const prod = farolProducao(rows);
+  assert.equal(prod[0].tecnico, "Ana");
+  assert.equal(prod[0].destaqueMax, true);
+  assert.equal(prod[0].nivel, "verde");
+  const carla = prod.find((r) => r.tecnico === "Carla");
+  assert.ok(carla);
+  assert.equal(carla!.nivel, "vermelho");
+  assert.equal(carla!.rotulo, "oportunidade de melhoria");
+
+  const improd = farolImprodutivas(rows);
+  const carlaImp = improd.find((r) => r.tecnico === "Carla");
+  assert.ok(carlaImp);
+  assert.equal(carlaImp!.destaqueMax, true);
+  assert.equal(carlaImp!.nivel, "vermelho");
+
+  const ret = farolRetornos(rows, [
+    { tecnico: "Carla", retornos: 20 },
+    { tecnico: "Ana", retornos: 2 },
+  ]);
+  const carlaRet = ret.find((r) => r.tecnico === "Carla");
+  assert.ok(carlaRet);
+  assert.equal(carlaRet!.destaqueMax, true);
+  assert.ok(carlaRet!.taxa !== null);
+
+  const empty = farolProducao([]);
+  assert.equal(empty.length, 0);
+
+  const cmp = mesesComparacao("TOTAL", ["2026-09", "2026-10", "2026-11"]);
+  assert.equal(cmp.atual, "2026-11");
+  assert.equal(cmp.anterior, "2026-10");
 });
