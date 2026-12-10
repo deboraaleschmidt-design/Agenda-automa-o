@@ -576,3 +576,219 @@ export function diasNoMesYm(ym: string): number | null {
   if (!isMesYm(ym)) return null;
   return daysInMonth(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)));
 }
+
+/** Estatísticas mensais para gráfico + cartões de média. */
+export type MesAtividadeStats = {
+  ym: string;
+  nTecnicos: number;
+  sumProdutivas: number;
+  sumImprodutivas: number;
+  /** null = sem linhas de retorno na fonte naquele mês. */
+  sumRetornos: number | null;
+  /** Média de dias trabalhados entre técnicos com atividade. */
+  mediaDiasTrabalhados: number | null;
+};
+
+export function mediaPorTecnico(
+  total: number | null,
+  nTecnicos: number,
+): number | null {
+  if (total === null || !Number.isFinite(total) || nTecnicos <= 0) return null;
+  return total / nTecnicos;
+}
+
+export function statsFromRanking(
+  ym: string,
+  ranking: TechProducao[],
+  retornos: TechRetorno[] | null,
+  temRetornosNaFonte: boolean,
+): MesAtividadeStats {
+  const list = comProducaoNoPeriodo(ranking);
+  const n = list.length;
+  const sumProdutivas = list.reduce((s, r) => s + r.produtivas, 0);
+  const sumImprodutivas = list.reduce((s, r) => s + r.improdutivas, 0);
+  const dias = list
+    .map((r) => r.diasTrabalhados)
+    .filter((d): d is number => typeof d === "number" && d > 0);
+  const mediaDiasTrabalhados =
+    dias.length > 0 ? dias.reduce((s, d) => s + d, 0) / dias.length : null;
+
+  let sumRetornos: number | null = null;
+  if (temRetornosNaFonte && retornos) {
+    const retMap = new Map<string, number>();
+    for (const r of retornos) {
+      const k = foldNome(r.tecnico);
+      if (!k || isLabelEspecial(r.tecnico)) continue;
+      retMap.set(k, (retMap.get(k) || 0) + r.retornos);
+    }
+    let sum = 0;
+    for (const t of list) {
+      const m = matchRetornosCount(t.tecnico, retMap);
+      sum += m === null ? 0 : m;
+    }
+    sumRetornos = sum;
+  }
+
+  return {
+    ym,
+    nTecnicos: n,
+    sumProdutivas,
+    sumImprodutivas,
+    sumRetornos,
+    mediaDiasTrabalhados,
+  };
+}
+
+export type MediaCartaoKind = "produtivas" | "improdutivas" | "retornos";
+
+export type MediaCartao = {
+  kind: MediaCartaoKind;
+  label: string;
+  mediaMes: number | null;
+  mediaAno: number | null;
+  direcao: TendenciaDir;
+  /** Diferença (mes − ano) na unidade de comparação. */
+  variacao: number | null;
+  nivel: FarolNivel;
+  rotulo?: string;
+  parcial: boolean;
+};
+
+function metricFromStats(
+  s: MesAtividadeStats,
+  kind: MediaCartaoKind,
+): number | null {
+  if (s.nTecnicos <= 0) return null;
+  if (kind === "produtivas") return mediaPorTecnico(s.sumProdutivas, s.nTecnicos);
+  if (kind === "improdutivas")
+    return mediaPorTecnico(s.sumImprodutivas, s.nTecnicos);
+  if (s.sumRetornos === null) return null;
+  return mediaPorTecnico(s.sumRetornos, s.nTecnicos);
+}
+
+/** Média das médias mensais dos meses fechados do ano. */
+export function mediaAnoMesesFechados(
+  series: MesAtividadeStats[],
+  kind: MediaCartaoKind,
+  now = new Date(),
+): number | null {
+  const fechados = series.filter(
+    (s) => !mesEmAndamento(s.ym, now) && s.nTecnicos > 0,
+  );
+  const vals: number[] = [];
+  for (const s of fechados) {
+    const v = metricFromStats(s, kind);
+    if (v !== null) vals.push(v);
+  }
+  if (vals.length === 0) return null;
+  return vals.reduce((a, b) => a + b, 0) / vals.length;
+}
+
+function mediaDiasAnoFechados(
+  series: MesAtividadeStats[],
+  now = new Date(),
+): number | null {
+  const dias = series
+    .filter((s) => !mesEmAndamento(s.ym, now))
+    .map((s) => s.mediaDiasTrabalhados)
+    .filter((d): d is number => typeof d === "number" && d > 0);
+  if (dias.length === 0) return null;
+  return dias.reduce((a, b) => a + b, 0) / dias.length;
+}
+
+/**
+ * Cartão de média do mês vs média mensal do ano (meses fechados).
+ * Mês aberto: compara média/dia; queda → parcial (cinza), sem vermelho.
+ */
+export function buildMediaCartao(
+  kind: MediaCartaoKind,
+  mesStats: MesAtividadeStats | null,
+  seriesAno: MesAtividadeStats[],
+  opts?: { mesParcial?: boolean; now?: Date },
+): MediaCartao {
+  const labels: Record<MediaCartaoKind, string> = {
+    produtivas: "Produtivas",
+    improdutivas: "Improdutivas",
+    retornos: "Retornos",
+  };
+  const now = opts?.now;
+  const parcial = opts?.mesParcial === true;
+  const mediaMes = mesStats ? metricFromStats(mesStats, kind) : null;
+  const mediaAno = mediaAnoMesesFechados(seriesAno, kind, now);
+
+  if (mediaMes === null || mediaAno === null) {
+    return {
+      kind,
+      label: labels[kind],
+      mediaMes,
+      mediaAno,
+      direcao: "sem_dados",
+      variacao: null,
+      nivel: "sem_dados",
+      parcial,
+    };
+  }
+
+  let cmpMes = mediaMes;
+  let cmpAno = mediaAno;
+  if (parcial) {
+    const diasMes =
+      mesStats?.mediaDiasTrabalhados && mesStats.mediaDiasTrabalhados > 0
+        ? mesStats.mediaDiasTrabalhados
+        : diaHojeSaoPaulo(now);
+    const diasAno = mediaDiasAnoFechados(seriesAno, now) ?? diasMes;
+    cmpMes = mediaMes / diasMes;
+    cmpAno = mediaAno / diasAno;
+  }
+
+  const variacao = cmpMes - cmpAno;
+  const ratio = cmpAno !== 0 ? cmpMes / cmpAno : null;
+
+  let direcao: TendenciaDir = "estavel";
+  if (variacao > 0) direcao = "alta";
+  else if (variacao < 0) direcao = parcial ? "parcial" : "baixa";
+
+  let nivel: FarolNivel = "sem_dados";
+  let rotulo: string | undefined;
+
+  if (kind === "produtivas") {
+    if (ratio === null) nivel = "sem_dados";
+    else if (ratio >= 1) nivel = "verde";
+    else if (ratio >= 0.85) nivel = "amarelo";
+    else {
+      // Mês aberto: queda não vira vermelho
+      if (parcial && variacao < 0) {
+        nivel = "amarelo";
+        direcao = "parcial";
+      } else {
+        nivel = "vermelho";
+        rotulo = "oportunidade de melhoria";
+      }
+    }
+  } else {
+    // Improdutivas / retornos: menor é melhor
+    if (ratio === null) nivel = "sem_dados";
+    else if (ratio <= 1) nivel = "verde";
+    else if (ratio <= 1.25) nivel = "amarelo";
+    else {
+      if (parcial) {
+        nivel = "amarelo";
+        direcao = "parcial";
+      } else {
+        nivel = "vermelho";
+      }
+    }
+  }
+
+  return {
+    kind,
+    label: labels[kind],
+    mediaMes,
+    mediaAno,
+    direcao,
+    variacao,
+    nivel,
+    rotulo,
+    parcial,
+  };
+}

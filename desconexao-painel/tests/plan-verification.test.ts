@@ -29,14 +29,19 @@ import {
 } from "../src/lib/pgm-parse";
 import { isDesligado } from "../src/lib/iat-desligados";
 import {
+  buildMediaCartao,
   comProducaoNoPeriodo,
   dedupeMeses,
   farolImprodutivas,
   farolProducao,
   farolRetornos,
+  mediaAnoMesesFechados,
+  mediaPorTecnico,
   mesesComparacao,
   mesesDoAno,
+  statsFromRanking,
   tendenciaProd,
+  type MesAtividadeStats,
 } from "../src/lib/iat-resumo";
 import {
   mesesFromRetornos,
@@ -411,4 +416,98 @@ test("iat-resumo: faróis, dedupe, parcial, desligados e sem 0 inventado", () =>
   assert.equal(isDesligado("MARCUS VINICIUS FRANZ DOS SANTOS"), true);
   assert.equal(isDesligado("Deivison Luis Rosa da Silva"), true);
   assert.equal(isDesligado("Ana Silva"), false);
+});
+
+test("iat-resumo: médias por técnico mês vs ano (cartões)", () => {
+  assert.equal(mediaPorTecnico(100, 4), 25);
+  assert.equal(mediaPorTecnico(null, 4), null);
+  assert.equal(mediaPorTecnico(10, 0), null);
+
+  const nov: MesAtividadeStats = {
+    ym: "2026-11",
+    nTecnicos: 4,
+    sumProdutivas: 400,
+    sumImprodutivas: 40,
+    sumRetornos: 8,
+    mediaDiasTrabalhados: 20,
+  };
+  const out: MesAtividadeStats = {
+    ym: "2026-10",
+    nTecnicos: 4,
+    sumProdutivas: 360,
+    sumImprodutivas: 48,
+    sumRetornos: 12,
+    mediaDiasTrabalhados: 20,
+  };
+  const dezAberto: MesAtividadeStats = {
+    ym: "2026-12",
+    nTecnicos: 3,
+    sumProdutivas: 90,
+    sumImprodutivas: 30,
+    sumRetornos: null, // sem linhas
+    mediaDiasTrabalhados: 8,
+  };
+
+  const serie = [out, nov, dezAberto];
+  // mediaAno só meses fechados — fixar "agora" em dez/2026
+  const nowDez = new Date("2026-12-10T15:00:00Z");
+  const mediaAnoProd = mediaAnoMesesFechados(serie, "produtivas", nowDez);
+  assert.ok(mediaAnoProd !== null);
+  // (400/4 + 360/4) / 2 = (100+90)/2 = 95
+  assert.equal(mediaAnoProd, 95);
+
+  const cardProd = buildMediaCartao("produtivas", nov, serie, {
+    mesParcial: false,
+    now: nowDez,
+  });
+  assert.equal(cardProd.mediaMes, 100);
+  assert.equal(cardProd.mediaAno, 95);
+  assert.equal(cardProd.nivel, "verde");
+  assert.equal(cardProd.direcao, "alta");
+
+  const cardRetSem = buildMediaCartao("retornos", dezAberto, serie, {
+    mesParcial: true,
+    now: nowDez,
+  });
+  assert.equal(cardRetSem.mediaMes, null);
+  assert.equal(cardRetSem.nivel, "sem_dados");
+
+  const cardBaixa = buildMediaCartao(
+    "produtivas",
+    {
+      ym: "2026-11",
+      nTecnicos: 4,
+      sumProdutivas: 200, // média 50 < 85% de 95
+      sumImprodutivas: 10,
+      sumRetornos: 1,
+      mediaDiasTrabalhados: 20,
+    },
+    serie,
+    { mesParcial: false, now: nowDez },
+  );
+  assert.equal(cardBaixa.nivel, "vermelho");
+  assert.equal(cardBaixa.rotulo, "oportunidade de melhoria");
+
+  const cardParcial = buildMediaCartao("produtivas", dezAberto, serie, {
+    mesParcial: true,
+    now: nowDez,
+  });
+  assert.equal(cardParcial.parcial, true);
+  // queda diária não vira vermelho
+  assert.notEqual(cardParcial.nivel, "vermelho");
+  assert.equal(cardParcial.direcao, "parcial");
+
+  const stats = statsFromRanking(
+    "2026-11",
+    [
+      { tecnico: "Ana", base: "CANOAS", produtivas: 50, improdutivas: 5 },
+      { tecnico: "Bruno", base: "CANOAS", produtivas: 50, improdutivas: 5 },
+      { tecnico: "Zero", base: "CANOAS", produtivas: 0, improdutivas: 0 },
+    ],
+    [{ tecnico: "Ana", retornos: 2 }],
+    true,
+  );
+  assert.equal(stats.nTecnicos, 2);
+  assert.equal(stats.sumProdutivas, 100);
+  assert.equal(stats.sumRetornos, 2);
 });
