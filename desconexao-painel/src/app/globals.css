@@ -2289,3 +2289,46 @@ table.data.retornos-ofensor-table td:last-child {
   border-color: #b5d9c4;
 }
 
+/* —— Tabela média por técnico —— */
+.iat-media-tech-wrap {
+  padding: 0 0.5rem 0.85rem;
+}
+
+.iat-media-tech-table th {
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #2a5f86;
+  background: #eef5fb;
+}
+
+.iat-media-tech-table td {
+  vertical-align: top;
+  padding: 0.55rem 0.45rem;
+}
+
+.iat-media-tech-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 7.5rem;
+}
+
+.iat-media-tech-metric-main {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.iat-media-tech-mes {
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #1e3a52;
+}
+
+.iat-media-tech-ano {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+

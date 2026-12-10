@@ -30,11 +30,14 @@ import {
 import { isDesligado } from "../src/lib/iat-desligados";
 import {
   buildMediaCartao,
+  buildMediaPorTecnicoRows,
+  bundleFromRanking,
   comProducaoNoPeriodo,
   dedupeMeses,
   farolImprodutivas,
   farolProducao,
   farolRetornos,
+  mediaAnoDoTecnico,
   mediaAnoMesesFechados,
   mediaPorTecnico,
   mesesComparacao,
@@ -42,6 +45,7 @@ import {
   statsFromRanking,
   tendenciaProd,
   type MesAtividadeStats,
+  type MesTechBundle,
 } from "../src/lib/iat-resumo";
 import {
   mesesFromRetornos,
@@ -510,4 +514,108 @@ test("iat-resumo: médias por técnico mês vs ano (cartões)", () => {
   assert.equal(stats.nTecnicos, 2);
   assert.equal(stats.sumProdutivas, 100);
   assert.equal(stats.sumRetornos, 2);
+});
+
+test("iat-resumo: média por técnico (tabela) vs ano e farol vs equipe", () => {
+  const nowDez = new Date("2026-12-10T15:00:00Z");
+  const out = bundleFromRanking(
+    "2026-10",
+    [
+      {
+        tecnico: "Ana",
+        base: "CANOAS",
+        produtivas: 100,
+        improdutivas: 10,
+        diasTrabalhados: 20,
+      },
+      {
+        tecnico: "Bruno",
+        base: "CANOAS",
+        produtivas: 80,
+        improdutivas: 20,
+        diasTrabalhados: 20,
+      },
+    ],
+    [
+      { tecnico: "Ana", retornos: 4 },
+      { tecnico: "Bruno", retornos: 8 },
+    ],
+    true,
+  );
+  const nov = bundleFromRanking(
+    "2026-11",
+    [
+      {
+        tecnico: "Ana",
+        base: "CANOAS",
+        produtivas: 120,
+        improdutivas: 8,
+        diasTrabalhados: 20,
+      },
+      {
+        tecnico: "Bruno",
+        base: "CANOAS",
+        produtivas: 60,
+        improdutivas: 30,
+        diasTrabalhados: 20,
+      },
+    ],
+    [
+      { tecnico: "Ana", retornos: 2 },
+      { tecnico: "Bruno", retornos: 10 },
+    ],
+    true,
+  );
+  const dez = bundleFromRanking(
+    "2026-12",
+    [
+      {
+        tecnico: "Ana",
+        base: "CANOAS",
+        produtivas: 40,
+        improdutivas: 5,
+        diasTrabalhados: 8,
+      },
+      {
+        tecnico: "Bruno",
+        base: "CANOAS",
+        produtivas: 20,
+        improdutivas: 15,
+        diasTrabalhados: 8,
+      },
+      {
+        tecnico: "Zero",
+        base: "CANOAS",
+        produtivas: 0,
+        improdutivas: 0,
+        diasTrabalhados: 0,
+      },
+    ],
+    [],
+    false, // sem retornos no mês → sem dados
+  );
+
+  const bundles: MesTechBundle[] = [out, nov, dez];
+  assert.equal(mediaAnoDoTecnico("Ana", bundles, "produtivas", nowDez), 110); // (100+120)/2
+
+  const rows = buildMediaPorTecnicoRows("2026-12", bundles, {
+    mesParcial: true,
+    now: nowDez,
+  });
+  assert.equal(rows.length, 2); // Zero fora
+  assert.equal(rows[0].tecnico, "Ana"); // prod desc
+  assert.equal(rows[0].produtivas.mes, 40);
+  assert.equal(rows[0].produtivas.ano, 110);
+  assert.equal(rows[0].produtivas.direcao, "parcial"); // queda diária
+  assert.notEqual(rows[0].produtivas.nivel, "vermelho");
+  assert.equal(rows[0].retornos.mes, null); // sem fonte
+  assert.equal(rows[0].retornos.nivel, "sem_dados");
+
+  const rowsNov = buildMediaPorTecnicoRows("2026-11", bundles, {
+    mesParcial: false,
+    now: nowDez,
+  });
+  assert.equal(rowsNov[0].tecnico, "Ana");
+  assert.equal(rowsNov[0].produtivas.nivel, "verde"); // acima da média equipe
+  assert.ok(rowsNov[1].produtivas.nivel === "vermelho" || rowsNov[1].produtivas.rotulo);
 });
