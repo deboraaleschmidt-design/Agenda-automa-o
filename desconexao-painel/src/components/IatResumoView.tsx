@@ -6,6 +6,7 @@ import type { IatBase, IatPayload } from "../lib/iat-parse";
 import {
   anexarDiasTrabalhados,
   anoDaSerie,
+  buildMediaCartao,
   comProducaoNoPeriodo,
   dedupeMeses,
   diasTrabalhadosPorTecnico,
@@ -18,8 +19,10 @@ import {
   mesEmAndamento,
   mesesComparacao,
   mesesDoAno,
+  statsFromRanking,
   tendenciaProd,
   type FarolNivel,
+  type MesAtividadeStats,
   type TechProducao,
   type TendenciaDir,
 } from "../lib/iat-resumo";
@@ -176,9 +179,7 @@ export default function IatResumoView({
   /** Payload do mês da tendência quando o filtro não é YYYY-MM (TOTAL/ano). */
   const [trendAtualData, setTrendAtualData] = useState<IatPayload | null>(null);
   const [prevData, setPrevData] = useState<IatPayload | null>(null);
-  const [series, setSeries] = useState<
-    Array<{ ym: string; produtivas: number | null }>
-  >([]);
+  const [series, setSeries] = useState<MesAtividadeStats[]>([]);
   const [retornos, setRetornos] = useState<RetornosPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -273,25 +274,45 @@ export default function IatResumoView({
         const ano = anoDaSerie(mes, mesesUnion);
         if (ano) {
           const yms = mesesDoAno(ano, mesesUnion);
+          const allRetLines = [
+            ...(ret.com_historico || []),
+            ...(ret.sem_historico || []),
+          ];
           const mensais = await Promise.all(
             yms.map(async (ym) => {
               try {
                 const payload = await loadIat(ym, false);
-                const rank = filterRanking(payload.ranking, base);
-                if (rank.length === 0) {
-                  return { ym, produtivas: null as number | null };
-                }
-                const sum = rank.reduce((s, r) => s + r.produtivas, 0);
-                return { ym, produtivas: sum };
+                const rankRaw = filterRanking(payload.ranking, base);
+                const dias = diasTrabalhadosPorTecnico(payload.blocos, base);
+                const rank = anexarDiasTrabalhados(rankRaw, dias);
+                const retYm = filterRetornosMes(allRetLines, ym);
+                const ofensor = buildOfensorResumo(retYm)
+                  .ofensor_pai.filter((o) => {
+                    const u = String(o.label || "").toUpperCase();
+                    return o.label && !u.includes("SEM HIST");
+                  })
+                  .map((o) => ({ tecnico: o.label, retornos: o.retornos }));
+                return statsFromRanking(
+                  ym,
+                  rank,
+                  ofensor,
+                  ret.status === "ok" && retYm.length > 0,
+                );
               } catch {
-                return { ym, produtivas: null as number | null };
+                return {
+                  ym,
+                  nTecnicos: 0,
+                  sumProdutivas: 0,
+                  sumImprodutivas: 0,
+                  sumRetornos: null,
+                  mediaDiasTrabalhados: null,
+                } satisfies MesAtividadeStats;
               }
             }),
           );
           if (seq !== reqSeq.current) return;
-          // Dedupe final por ym (defesa)
           const seen = new Set<string>();
-          const unique: typeof mensais = [];
+          const unique: MesAtividadeStats[] = [];
           for (const row of mensais) {
             if (seen.has(row.ym)) continue;
             seen.add(row.ym);
@@ -394,8 +415,36 @@ export default function IatResumoView({
   const chartPoints = series.map((s) => ({
     ym: s.ym,
     label: labelYmCurto(s.ym),
-    value: s.produtivas,
+    value: s.nTecnicos > 0 ? s.sumProdutivas : null,
   }));
+
+  /** Mês de referência dos cartões: filtro YYYY-MM ou último mês da tendência. */
+  const ymCartao = useMemo(() => {
+    if (/^\d{4}-\d{2}$/.test(mes.trim())) return mes.trim();
+    return cmp.atual;
+  }, [mes, cmp.atual]);
+
+  const mesStatsCartao = useMemo(() => {
+    if (!ymCartao) return null;
+    const fromSeries = series.find((s) => s.ym === ymCartao);
+    if (fromSeries && fromSeries.nTecnicos > 0) return fromSeries;
+    // Fallback: ranking do filtro atual
+    return statsFromRanking(
+      ymCartao,
+      ranking,
+      ofensorPai,
+      periodoTemRetornos,
+    );
+  }, [ymCartao, series, ranking, ofensorPai, periodoTemRetornos]);
+
+  const cartoesMedia = useMemo(() => {
+    const mesParcial = mesEmAndamento(ymCartao);
+    return (
+      ["produtivas", "improdutivas", "retornos"] as const
+    ).map((kind) =>
+      buildMediaCartao(kind, mesStatsCartao, series, { mesParcial }),
+    );
+  }, [ymCartao, mesStatsCartao, series]);
 
   return (
     <div className="iat-resumo">
@@ -431,6 +480,62 @@ export default function IatResumoView({
           <span>meses do ano · produtivas</span>
         </div>
         <SparkLine points={chartPoints} />
+      </section>
+
+      <section
+        className="painel-block iat-resumo-block"
+        aria-labelledby="medias-mes"
+      >
+        <div className="painel-block-head">
+          <h2 id="medias-mes">Média de atividade por técnico no mês</h2>
+          <span>
+            {ymCartao ? labelYmCurto(ymCartao) : "sem dados"}
+            {mesEmAndamento(ymCartao) ? " · parcial (média/dia)" : ""}
+            {" · vs média dos meses fechados do ano"}
+          </span>
+        </div>
+        <div className="iat-media-cards" role="list">
+          {cartoesMedia.map((c) => (
+            <article
+              key={c.kind}
+              className={`iat-media-card iat-media-${c.nivel}`}
+              role="listitem"
+            >
+              <div className="iat-media-card-top">
+                <FarolDot nivel={c.nivel} />
+                <span className="iat-media-card-label">{c.label}</span>
+                <span
+                  className={`iat-tend-arrow iat-tend-${c.direcao}`}
+                  aria-label={c.direcao}
+                >
+                  {tendGlyph(c.direcao)}
+                </span>
+              </div>
+              <div className="iat-media-card-value">
+                {c.mediaMes === null ? "sem dados" : fmtNum(c.mediaMes)}
+              </div>
+              <div className="iat-media-card-ref">
+                ano (fechados):{" "}
+                {c.mediaAno === null ? "sem dados" : fmtNum(c.mediaAno)}
+                {c.variacao !== null ? (
+                  <>
+                    {" · "}
+                    <span className={`iat-tend-${c.direcao}`}>
+                      {c.variacao > 0 ? "+" : ""}
+                      {fmtNum(c.variacao)}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+              {c.rotulo ? (
+                <span className="iat-farol-tag is-alerta">{c.rotulo}</span>
+              ) : null}
+              {c.direcao === "parcial" ? (
+                <span className="iat-farol-tag is-parcial">parcial</span>
+              ) : null}
+            </article>
+          ))}
+        </div>
       </section>
 
       <section
