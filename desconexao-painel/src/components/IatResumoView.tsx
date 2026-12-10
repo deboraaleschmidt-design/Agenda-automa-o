@@ -7,6 +7,8 @@ import {
   anexarDiasTrabalhados,
   anoDaSerie,
   buildMediaCartao,
+  buildMediaPorTecnicoRows,
+  bundleFromRanking,
   comProducaoNoPeriodo,
   dedupeMeses,
   diasTrabalhadosPorTecnico,
@@ -23,6 +25,8 @@ import {
   tendenciaProd,
   type FarolNivel,
   type MesAtividadeStats,
+  type MesTechBundle,
+  type MetricCell,
   type TechProducao,
   type TendenciaDir,
 } from "../lib/iat-resumo";
@@ -169,6 +173,43 @@ function tendGlyph(dir: TendenciaDir): string {
   return "—";
 }
 
+function MetricCellView({ cell }: { cell: MetricCell }) {
+  return (
+    <div className="iat-media-tech-metric">
+      <div className="iat-media-tech-metric-main">
+        <FarolDot nivel={cell.nivel} />
+        <span className="iat-media-tech-mes">
+          {cell.mes === null ? "sem dados" : fmtNum(cell.mes)}
+        </span>
+        <span
+          className={`iat-tend-arrow iat-tend-${cell.direcao}`}
+          aria-label={cell.direcao}
+        >
+          {tendGlyph(cell.direcao)}
+        </span>
+      </div>
+      <div className="iat-media-tech-ano">
+        ano: {cell.ano === null ? "sem dados" : fmtNum(cell.ano)}
+        {cell.variacao !== null ? (
+          <>
+            {" · "}
+            <span className={`iat-tend-${cell.direcao}`}>
+              {cell.variacao > 0 ? "+" : ""}
+              {fmtNum(cell.variacao)}
+            </span>
+          </>
+        ) : null}
+      </div>
+      {cell.rotulo ? (
+        <span className="iat-farol-tag is-alerta">{cell.rotulo}</span>
+      ) : null}
+      {cell.direcao === "parcial" ? (
+        <span className="iat-farol-tag is-parcial">parcial</span>
+      ) : null}
+    </div>
+  );
+}
+
 export default function IatResumoView({
   mes,
   base,
@@ -180,6 +221,7 @@ export default function IatResumoView({
   const [trendAtualData, setTrendAtualData] = useState<IatPayload | null>(null);
   const [prevData, setPrevData] = useState<IatPayload | null>(null);
   const [series, setSeries] = useState<MesAtividadeStats[]>([]);
+  const [bundles, setBundles] = useState<MesTechBundle[]>([]);
   const [retornos, setRetornos] = useState<RetornosPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -292,7 +334,7 @@ export default function IatResumoView({
                     return o.label && !u.includes("SEM HIST");
                   })
                   .map((o) => ({ tecnico: o.label, retornos: o.retornos }));
-                return statsFromRanking(
+                return bundleFromRanking(
                   ym,
                   rank,
                   ofensor,
@@ -301,26 +343,32 @@ export default function IatResumoView({
               } catch {
                 return {
                   ym,
-                  nTecnicos: 0,
-                  sumProdutivas: 0,
-                  sumImprodutivas: 0,
-                  sumRetornos: null,
-                  mediaDiasTrabalhados: null,
-                } satisfies MesAtividadeStats;
+                  stats: {
+                    ym,
+                    nTecnicos: 0,
+                    sumProdutivas: 0,
+                    sumImprodutivas: 0,
+                    sumRetornos: null,
+                    mediaDiasTrabalhados: null,
+                  },
+                  techs: [],
+                } satisfies MesTechBundle;
               }
             }),
           );
           if (seq !== reqSeq.current) return;
           const seen = new Set<string>();
-          const unique: MesAtividadeStats[] = [];
+          const unique: MesTechBundle[] = [];
           for (const row of mensais) {
             if (seen.has(row.ym)) continue;
             seen.add(row.ym);
             unique.push(row);
           }
-          setSeries(unique);
+          setBundles(unique);
+          setSeries(unique.map((b) => b.stats));
         } else {
           setSeries([]);
+          setBundles([]);
         }
       } catch (e) {
         if (seq !== reqSeq.current) return;
@@ -329,6 +377,7 @@ export default function IatResumoView({
         setRetornos(null);
         setPrevData(null);
         setSeries([]);
+        setBundles([]);
         setError(e instanceof Error ? e.message : "Falha");
       } finally {
         if (seq === reqSeq.current) setLoading(false);
@@ -446,6 +495,13 @@ export default function IatResumoView({
     );
   }, [ymCartao, mesStatsCartao, series]);
 
+  const tabelaMediaTecnicos = useMemo(() => {
+    if (!ymCartao) return [];
+    return buildMediaPorTecnicoRows(ymCartao, bundles, {
+      mesParcial: mesEmAndamento(ymCartao),
+    });
+  }, [ymCartao, bundles]);
+
   return (
     <div className="iat-resumo">
       <div className="ops-lead reveal iat-resumo-lead">
@@ -536,6 +592,59 @@ export default function IatResumoView({
             </article>
           ))}
         </div>
+      </section>
+
+      <section
+        className="painel-block iat-resumo-block"
+        aria-labelledby="media-por-tecnico"
+      >
+        <div className="painel-block-head">
+          <h2 id="media-por-tecnico">Média por técnico</h2>
+          <span>
+            {ymCartao ? labelYmCurto(ymCartao) : "sem dados"}
+            {mesEmAndamento(ymCartao) ? " · parcial (média/dia)" : ""}
+            {" · vs média dele nos meses fechados · farol vs equipe"}
+          </span>
+        </div>
+        {tabelaMediaTecnicos.length === 0 ? (
+          <p className="painel-foot" style={{ padding: "1rem" }}>
+            sem dados
+          </p>
+        ) : (
+          <div className="table-wrap iat-media-tech-wrap">
+            <table className="data compact iat-media-tech-table">
+              <thead>
+                <tr>
+                  <th>Técnico</th>
+                  <th>Produtivas</th>
+                  <th>Improdutivas</th>
+                  <th>Retornos</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tabelaMediaTecnicos.map((row) => (
+                  <tr key={row.tecnico}>
+                    <td>
+                      <div className="iat-farol-meta">
+                        <strong>{row.tecnico}</strong>
+                        <DesligadoTag nome={row.tecnico} />
+                      </div>
+                    </td>
+                    <td>
+                      <MetricCellView cell={row.produtivas} />
+                    </td>
+                    <td>
+                      <MetricCellView cell={row.improdutivas} />
+                    </td>
+                    <td>
+                      <MetricCellView cell={row.retornos} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <section

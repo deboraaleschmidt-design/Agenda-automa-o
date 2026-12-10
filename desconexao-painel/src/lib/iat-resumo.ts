@@ -792,3 +792,292 @@ export function buildMediaCartao(
     parcial,
   };
 }
+
+/** Métricas de um técnico em um mês (só quem tem atividade). */
+export type TechMesMetric = {
+  tecnico: string;
+  produtivas: number;
+  improdutivas: number;
+  /** null = sem linhas de retorno na fonte naquele mês. */
+  retornos: number | null;
+  diasTrabalhados: number | null;
+};
+
+export type MesTechBundle = {
+  ym: string;
+  stats: MesAtividadeStats;
+  techs: TechMesMetric[];
+};
+
+export function techMetricsFromRanking(
+  ranking: TechProducao[],
+  retornos: TechRetorno[] | null,
+  temRetornosNaFonte: boolean,
+): TechMesMetric[] {
+  const list = comProducaoNoPeriodo(ranking);
+  const retMap = new Map<string, number>();
+  if (temRetornosNaFonte && retornos) {
+    for (const r of retornos) {
+      const k = foldNome(r.tecnico);
+      if (!k || isLabelEspecial(r.tecnico)) continue;
+      retMap.set(k, (retMap.get(k) || 0) + r.retornos);
+    }
+  }
+  return list.map((t) => {
+    let retornosVal: number | null = null;
+    if (temRetornosNaFonte) {
+      const m = matchRetornosCount(t.tecnico, retMap);
+      retornosVal = m === null ? 0 : m;
+    }
+    return {
+      tecnico: t.tecnico,
+      produtivas: t.produtivas,
+      improdutivas: t.improdutivas,
+      retornos: retornosVal,
+      diasTrabalhados:
+        typeof t.diasTrabalhados === "number" && t.diasTrabalhados > 0
+          ? t.diasTrabalhados
+          : null,
+    };
+  });
+}
+
+export function bundleFromRanking(
+  ym: string,
+  ranking: TechProducao[],
+  retornos: TechRetorno[] | null,
+  temRetornosNaFonte: boolean,
+): MesTechBundle {
+  return {
+    ym,
+    stats: statsFromRanking(ym, ranking, retornos, temRetornosNaFonte),
+    techs: techMetricsFromRanking(ranking, retornos, temRetornosNaFonte),
+  };
+}
+
+export type MetricCell = {
+  mes: number | null;
+  ano: number | null;
+  direcao: TendenciaDir;
+  variacao: number | null;
+  nivel: FarolNivel;
+  rotulo?: string;
+};
+
+export type MediaTecnicoRow = {
+  tecnico: string;
+  produtivas: MetricCell;
+  improdutivas: MetricCell;
+  retornos: MetricCell;
+  parcial: boolean;
+};
+
+function valorTech(
+  t: TechMesMetric,
+  kind: MediaCartaoKind,
+): number | null {
+  if (kind === "produtivas") return t.produtivas;
+  if (kind === "improdutivas") return t.improdutivas;
+  return t.retornos;
+}
+
+/** Média mensal do técnico nos meses fechados do ano (só meses em que ele produziu). */
+export function mediaAnoDoTecnico(
+  tecnico: string,
+  bundles: MesTechBundle[],
+  kind: MediaCartaoKind,
+  now = new Date(),
+): number | null {
+  const key = foldNome(tecnico);
+  const vals: number[] = [];
+  for (const b of bundles) {
+    if (mesEmAndamento(b.ym, now)) continue;
+    const t = b.techs.find((x) => foldNome(x.tecnico) === key);
+    if (!t) continue;
+    if (t.produtivas + t.improdutivas <= 0) continue;
+    const v = valorTech(t, kind);
+    if (v === null) continue;
+    vals.push(v);
+  }
+  if (vals.length === 0) return null;
+  return vals.reduce((a, b) => a + b, 0) / vals.length;
+}
+
+function mediaDiasAnoDoTecnico(
+  tecnico: string,
+  bundles: MesTechBundle[],
+  now = new Date(),
+): number | null {
+  const key = foldNome(tecnico);
+  const dias: number[] = [];
+  for (const b of bundles) {
+    if (mesEmAndamento(b.ym, now)) continue;
+    const t = b.techs.find((x) => foldNome(x.tecnico) === key);
+    if (!t?.diasTrabalhados || t.diasTrabalhados <= 0) continue;
+    dias.push(t.diasTrabalhados);
+  }
+  if (dias.length === 0) return null;
+  return dias.reduce((a, b) => a + b, 0) / dias.length;
+}
+
+/** Farol do valor do técnico vs média da equipe no mês. */
+export function farolVsMediaEquipe(
+  kind: MediaCartaoKind,
+  valor: number | null,
+  mediaEquipe: number | null,
+  opts?: { mesParcial?: boolean; quedaVsAno?: boolean },
+): { nivel: FarolNivel; rotulo?: string } {
+  if (valor === null || mediaEquipe === null || !Number.isFinite(mediaEquipe)) {
+    return { nivel: "sem_dados" };
+  }
+  const parcial = opts?.mesParcial === true;
+  const queda = opts?.quedaVsAno === true;
+
+  if (kind === "produtivas") {
+    if (mediaEquipe === 0) {
+      return { nivel: valor >= 0 ? "verde" : "sem_dados" };
+    }
+    const ratio = valor / mediaEquipe;
+    if (ratio >= 1) return { nivel: "verde" };
+    if (ratio >= 0.85) return { nivel: "amarelo" };
+    if (parcial && queda) return { nivel: "amarelo" };
+    return { nivel: "vermelho", rotulo: "oportunidade de melhoria" };
+  }
+
+  if (mediaEquipe === 0) {
+    return { nivel: valor <= 0 ? "verde" : "vermelho" };
+  }
+  const ratio = valor / mediaEquipe;
+  if (ratio <= 1) return { nivel: "verde" };
+  if (ratio <= 1.25) return { nivel: "amarelo" };
+  if (parcial) return { nivel: "amarelo" };
+  return { nivel: "vermelho" };
+}
+
+function buildMetricCell(args: {
+  kind: MediaCartaoKind;
+  valorMes: number | null;
+  mediaAno: number | null;
+  mediaEquipe: number | null;
+  diasMes: number | null;
+  diasAno: number | null;
+  mesParcial: boolean;
+}): MetricCell {
+  const { kind, valorMes, mediaAno, mediaEquipe, diasMes, diasAno, mesParcial } =
+    args;
+
+  if (valorMes === null) {
+    return {
+      mes: null,
+      ano: mediaAno,
+      direcao: "sem_dados",
+      variacao: null,
+      nivel: "sem_dados",
+    };
+  }
+
+  let cmpMes = valorMes;
+  let cmpAno = mediaAno;
+  let direcao: TendenciaDir = "sem_dados";
+  let variacao: number | null = null;
+
+  if (mediaAno !== null) {
+    if (mesParcial) {
+      const dMes = diasMes && diasMes > 0 ? diasMes : diaHojeSaoPaulo();
+      const dAno = diasAno && diasAno > 0 ? diasAno : dMes;
+      cmpMes = valorMes / dMes;
+      cmpAno = mediaAno / dAno;
+    }
+    variacao = cmpMes - (cmpAno as number);
+    if (variacao > 0) direcao = "alta";
+    else if (variacao < 0) direcao = mesParcial ? "parcial" : "baixa";
+    else direcao = "estavel";
+  }
+
+  const farol = farolVsMediaEquipe(kind, valorMes, mediaEquipe, {
+    mesParcial,
+    quedaVsAno: variacao !== null && variacao < 0,
+  });
+
+  return {
+    mes: valorMes,
+    ano: mediaAno,
+    direcao,
+    variacao,
+    nivel: farol.nivel,
+    rotulo: farol.rotulo,
+  };
+}
+
+/**
+ * Tabela «Média por técnico»: mês vs média dele nos meses fechados;
+ * farol vs média da equipe no mês; ordem por produtivas desc.
+ */
+export function buildMediaPorTecnicoRows(
+  ymMes: string,
+  bundles: MesTechBundle[],
+  opts?: { mesParcial?: boolean; now?: Date },
+): MediaTecnicoRow[] {
+  const now = opts?.now;
+  const mesParcial = opts?.mesParcial === true;
+  const bundleMes = bundles.find((b) => b.ym === ymMes);
+  if (!bundleMes || bundleMes.techs.length === 0) return [];
+
+  const mediaEqProd = mediaPorTecnico(
+    bundleMes.stats.sumProdutivas,
+    bundleMes.stats.nTecnicos,
+  );
+  const mediaEqImp = mediaPorTecnico(
+    bundleMes.stats.sumImprodutivas,
+    bundleMes.stats.nTecnicos,
+  );
+  const mediaEqRet =
+    bundleMes.stats.sumRetornos === null
+      ? null
+      : mediaPorTecnico(bundleMes.stats.sumRetornos, bundleMes.stats.nTecnicos);
+
+  const rows: MediaTecnicoRow[] = bundleMes.techs.map((t) => {
+    const anoProd = mediaAnoDoTecnico(t.tecnico, bundles, "produtivas", now);
+    const anoImp = mediaAnoDoTecnico(t.tecnico, bundles, "improdutivas", now);
+    const anoRet = mediaAnoDoTecnico(t.tecnico, bundles, "retornos", now);
+    const diasAno = mediaDiasAnoDoTecnico(t.tecnico, bundles, now);
+
+    return {
+      tecnico: t.tecnico,
+      parcial: mesParcial,
+      produtivas: buildMetricCell({
+        kind: "produtivas",
+        valorMes: t.produtivas,
+        mediaAno: anoProd,
+        mediaEquipe: mediaEqProd,
+        diasMes: t.diasTrabalhados,
+        diasAno,
+        mesParcial,
+      }),
+      improdutivas: buildMetricCell({
+        kind: "improdutivas",
+        valorMes: t.improdutivas,
+        mediaAno: anoImp,
+        mediaEquipe: mediaEqImp,
+        diasMes: t.diasTrabalhados,
+        diasAno,
+        mesParcial,
+      }),
+      retornos: buildMetricCell({
+        kind: "retornos",
+        valorMes: t.retornos,
+        mediaAno: anoRet,
+        mediaEquipe: mediaEqRet,
+        diasMes: t.diasTrabalhados,
+        diasAno,
+        mesParcial,
+      }),
+    };
+  });
+
+  return rows.sort(
+    (a, b) =>
+      (b.produtivas.mes ?? -1) - (a.produtivas.mes ?? -1) ||
+      a.tecnico.localeCompare(b.tecnico, "pt-BR"),
+  );
+}
