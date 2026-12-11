@@ -28,7 +28,19 @@ export async function syncRetornos(refresh = false): Promise<RetornosPayload> {
       valueRenderOption: "FORMATTED_VALUE",
     });
     const rows = res.data.valueRanges?.[0]?.values || [];
-    const parsed = parseRetornosSheet(rows);
+    const { layout, ...parsed } = parseRetornosSheet(rows);
+    if (!layout) {
+      return {
+        ...emptyRetornosPayload(
+          "Cabeçalho do detalhe não encontrado na aba RETORNOS (esperado: Técnico do PAI · Contrato · Mês do retorno).",
+        ),
+        fonte: "sheets",
+        status: "sem_dados",
+        titulo: parsed.titulo,
+        meses_disponiveis: ctx.mesesDisponiveis,
+        mes_trabalho: ctx.mesTrabalho,
+      };
+    }
     const mesesLinhas = mesesFromRetornos([
       ...parsed.com_historico,
       ...parsed.sem_historico,

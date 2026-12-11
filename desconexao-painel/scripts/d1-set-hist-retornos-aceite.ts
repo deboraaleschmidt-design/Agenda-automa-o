@@ -108,16 +108,16 @@ async function main() {
 
   const ret = parseRetornosSheet(retRows);
   assert(
-    ret.resumo.total_retornos === 102,
-    `Retornos 102 got ${ret.resumo.total_retornos}`,
+    ret.resumo?.total_retornos === 102,
+    `Retornos 102 got ${ret.resumo?.total_retornos}`,
   );
   assert(
-    ret.resumo.contratos === 91,
-    `Contratos 91 got ${ret.resumo.contratos}`,
+    ret.resumo?.contratos === 91,
+    `Contratos 91 got ${ret.resumo?.contratos}`,
   );
   assert(
-    ret.resumo.sem_historico === 8,
-    `Sem histórico 8 got ${ret.resumo.sem_historico}`,
+    ret.resumo?.sem_historico === 8,
+    `Sem histórico 8 got ${ret.resumo?.sem_historico}`,
   );
   assert(
     ret.com_historico.length + ret.sem_historico.length === 102,

@@ -1,5 +1,5 @@
 import { num } from "./painel-parse";
-import { ymFromBrDate } from "./periodo";
+import { MES_SHORT, pad2, ymFromBrDate } from "./periodo";
 
 export const SEM_HISTORICO_PAI_LABEL =
   "SEM HISTÓRICO TCI (sem pai concluído desde 22/09)";
@@ -23,26 +23,33 @@ export type RetornoLinha = {
   motivo: string;
   observacao: string;
   grupo: "COM HISTÓRICO" | "SEM HISTÓRICO TCI" | string;
+  /** Layout novo: GARANTIA | >30 DIAS | SEM DADOS (coluna Situação). */
+  situacao?: string;
+  /** Layout novo: mês do retorno (coluna «Mês do retorno») em YYYY-MM. */
+  mes_retorno?: string | null;
+};
+
+export type RetornosResumo = {
+  total_retornos: number;
+  contratos: number;
+  contratos_2plus: number;
+  sem_historico: number;
+  com_historico: number;
+  set: number;
+  out: number;
+  nov: number;
+  texto: string;
 };
 
 export type RetornosPayload = {
   atualizado_em: string;
   fonte: "sheets" | "fixture";
-  status: "ok" | "aguardando_credencial_sheets";
+  status: "ok" | "aguardando_credencial_sheets" | "sem_dados";
   mensagem?: string;
   titulo: string;
   periodo_nota: string;
-  resumo: {
-    total_retornos: number;
-    contratos: number;
-    contratos_2plus: number;
-    sem_historico: number;
-    com_historico: number;
-    set: number;
-    out: number;
-    nov: number;
-    texto: string;
-  };
+  /** null = sem fonte (nunca 0 inventado). */
+  resumo: RetornosResumo | null;
   ofensor_fechamento: RetornoOfensorItem[];
   ofensor_pai: RetornoOfensorItem[];
   ofensor_atendeu: RetornoOfensorItem[];
@@ -67,7 +74,7 @@ function fold(s: string): string {
     .trim();
 }
 
-function parseResumoLine(txt: string): RetornosPayload["resumo"] {
+function parseResumoLine(txt: string): RetornosResumo {
   const pick = (re: RegExp) => {
     const m = txt.match(re);
     return m ? Number(m[1]) : 0;
@@ -133,9 +140,13 @@ export function formatTecnicoAtendeuLabel(
 
 /** Mês de competência do retorno = data de atendimento (bate SET/OUT/NOV da planilha), fallback abertura. */
 export function mesOfRetorno(
-  line: Pick<RetornoLinha, "data_hora_atendimento" | "data_retorno">,
+  line: Pick<RetornoLinha, "data_hora_atendimento" | "data_retorno" | "mes_retorno">,
 ): string | null {
-  return ymFromBrDate(line.data_hora_atendimento) || ymFromBrDate(line.data_retorno);
+  return (
+    line.mes_retorno ||
+    ymFromBrDate(line.data_hora_atendimento) ||
+    ymFromBrDate(line.data_retorno)
+  );
 }
 
 export function mesesFromRetornos(lines: RetornoLinha[]): string[] {
@@ -205,35 +216,158 @@ function parseLinha(row: unknown[]): RetornoLinha | null {
   };
 }
 
-/** Espelho da aba RETORNOS (substitui RETORNO CREDENCIADA). */
+/** «NOV/2026» → 2026-11 */
+export function ymFromMesAbrev(raw: string): string | null {
+  const m = fold(raw).match(/^([A-Z]{3})\.?\s*\/\s*(\d{4})$/);
+  if (!m) return null;
+  const idx = (MES_SHORT as readonly string[]).indexOf(m[1]);
+  return idx > 0 ? `${m[2]}-${pad2(idx)}` : null;
+}
+
+const COLS_NOVO = {
+  tecnico_pai: /^TECNICO DO PAI/,
+  tecnico_atendeu: /^TECNICO QUE ATENDEU/,
+  n_retorno: /^N\S*\s+DO RETORNO/,
+  fechamento: /^FECHAMENTO DO RETORNO/,
+  contrato: /^CONTRATO/,
+  data_pai: /^DATA DO PAI/,
+  tipo_pai: /^TIPO DO PAI/,
+  data_hora: /^DATA\s*\/\s*HORA/,
+  situacao: /^SITUACAO/,
+  mes: /^MES DO RETORNO/,
+  motivo: /^MOTIVO/,
+  observacao: /^OBSERVACAO/,
+  abertura: /^DATA DE ABERTURA/,
+  pai_os: /^PAI\W+OS/,
+  pai_fechamento: /^PAI\W+FECHAMENTO/,
+} as const;
+
+type ColsNovo = Record<keyof typeof COLS_NOVO, number>;
+
+function findHeaderNovo(rows: unknown[][]): { idx: number; cols: ColsNovo } | null {
+  for (let i = 0; i < rows.length; i++) {
+    const heads = (rows[i] || []).map((c) => fold(String(c ?? "")));
+    const cols = {} as ColsNovo;
+    for (const [k, re] of Object.entries(COLS_NOVO)) {
+      cols[k as keyof ColsNovo] = heads.findIndex((h) => re.test(h));
+    }
+    if (cols.tecnico_pai >= 0 && cols.contrato >= 0 && cols.mes >= 0) {
+      return { idx: i, cols };
+    }
+  }
+  return null;
+}
+
+function grupoFromSituacao(situacao: string): RetornoLinha["grupo"] {
+  return fold(situacao).startsWith("SEM DADOS") ? "SEM HISTÓRICO TCI" : "COM HISTÓRICO";
+}
+
+function parseLinhaNovo(row: unknown[], c: ColsNovo): RetornoLinha | null {
+  const at = (i: number) => (i >= 0 ? cell(row, i) : "");
+  const contrato = at(c.contrato);
+  if (!contrato || !/^\d/.test(contrato)) return null;
+  const situacao = at(c.situacao);
+  return {
+    contrato,
+    n_retorno: num(row[c.n_retorno]) || 1,
+    data_pai: at(c.data_pai),
+    tecnico_pai: at(c.tecnico_pai),
+    pai_codigos: at(c.pai_os) || at(c.tipo_pai),
+    pai_fechamento: at(c.pai_fechamento),
+    data_retorno: at(c.abertura),
+    data_hora_atendimento: at(c.data_hora),
+    tecnico_atendeu: at(c.tecnico_atendeu),
+    fechamento: at(c.fechamento),
+    motivo: at(c.motivo),
+    observacao: at(c.observacao),
+    grupo: grupoFromSituacao(situacao),
+    situacao,
+    mes_retorno: ymFromMesAbrev(at(c.mes)),
+  };
+}
+
+function resumoFromLinhas(lines: RetornoLinha[], texto: string): RetornosResumo {
+  const porContrato = new Map<string, number>();
+  const porMes = new Map<string, number>();
+  let sem = 0;
+  for (const l of lines) {
+    porContrato.set(l.contrato, (porContrato.get(l.contrato) || 0) + 1);
+    const ym = mesOfRetorno(l);
+    if (ym) {
+      const mo = ym.slice(5);
+      porMes.set(mo, (porMes.get(mo) || 0) + 1);
+    }
+    if (l.grupo === "SEM HISTÓRICO TCI") sem++;
+  }
+  return {
+    total_retornos: lines.length,
+    contratos: porContrato.size,
+    contratos_2plus: [...porContrato.values()].filter((n) => n >= 2).length,
+    sem_historico: sem,
+    com_historico: lines.length - sem,
+    set: porMes.get("09") || 0,
+    out: porMes.get("10") || 0,
+    nov: porMes.get("11") || 0,
+    texto,
+  };
+}
+
+/** A2 do layout novo é o seletor «MÊS ▸»; nunca vira nota de período. */
+function notaValida(raw: string): string {
+  const f = fold(raw);
+  return f.startsWith("MES") && raw.includes("▸") ? "" : raw;
+}
+
+/**
+ * Espelho da aba RETORNOS. Cabeçalho do detalhe é achado por nome (layout novo:
+ * Técnico do PAI / Contrato / Mês do retorno; antigo: CONTRATO em A). `layout: null`
+ * = cabeçalho não encontrado → tratar como sem dados.
+ */
 export function parseRetornosSheet(rows: unknown[][]): Omit<
   RetornosPayload,
   "atualizado_em" | "fonte" | "status" | "mensagem" | "meses_disponiveis"
-> {
+> & { layout: "novo" | "antigo" | null } {
   const titulo = cell(rows[0], 0) || "RETORNOS";
-  const periodo_nota = cell(rows[1], 0) || "";
-  const resumo = parseResumoLine(cell(rows[2], 0) || "");
-
-  let headerIdx = -1;
-  for (let i = 0; i < rows.length; i++) {
-    if (fold(cell(rows[i], 0)) === "CONTRATO" && fold(cell(rows[i], 1)).includes("RETORNO")) {
-      headerIdx = i;
-      break;
-    }
-  }
 
   const com_historico: RetornoLinha[] = [];
   const sem_historico: RetornoLinha[] = [];
-  if (headerIdx >= 0) {
-    for (let i = headerIdx + 1; i < rows.length; i++) {
-      const marker = fold(cell(rows[i], 0));
-      if (marker.startsWith("COM HISTORICO") || marker.startsWith("SEM HISTORICO")) {
-        continue;
+  const push = (line: RetornoLinha | null) => {
+    if (!line) return;
+    if (line.grupo === "SEM HISTÓRICO TCI") sem_historico.push(line);
+    else com_historico.push(line);
+  };
+
+  let layout: "novo" | "antigo" | null = null;
+  let periodo_nota = "";
+  let resumo: RetornosResumo | null = null;
+
+  const novo = findHeaderNovo(rows);
+  if (novo) {
+    layout = "novo";
+    for (let i = novo.idx + 1; i < rows.length; i++) {
+      push(parseLinhaNovo(rows[i] || [], novo.cols));
+    }
+    periodo_nota = notaValida(cell(rows[3], 0));
+    resumo = resumoFromLinhas([...com_historico, ...sem_historico], cell(rows[2], 0));
+  } else {
+    let headerIdx = -1;
+    for (let i = 0; i < rows.length; i++) {
+      if (fold(cell(rows[i], 0)) === "CONTRATO" && fold(cell(rows[i], 1)).includes("RETORNO")) {
+        headerIdx = i;
+        break;
       }
-      const line = parseLinha(rows[i] || []);
-      if (!line) continue;
-      if (line.grupo === "SEM HISTÓRICO TCI") sem_historico.push(line);
-      else com_historico.push(line);
+    }
+    if (headerIdx >= 0) {
+      layout = "antigo";
+      for (let i = headerIdx + 1; i < rows.length; i++) {
+        const marker = fold(cell(rows[i], 0));
+        if (marker.startsWith("COM HISTORICO") || marker.startsWith("SEM HISTORICO")) {
+          continue;
+        }
+        push(parseLinha(rows[i] || []));
+      }
+      periodo_nota = notaValida(cell(rows[1], 0));
+      resumo = parseResumoLine(cell(rows[2], 0));
     }
   }
 
@@ -251,6 +385,7 @@ export function parseRetornosSheet(rows: unknown[][]): Omit<
     ofensor_atendeu,
     com_historico,
     sem_historico,
+    layout,
   };
 }
 
@@ -262,17 +397,7 @@ export function emptyRetornosPayload(mensagem?: string): RetornosPayload {
     mensagem,
     titulo: "RETORNOS",
     periodo_nota: "",
-    resumo: {
-      total_retornos: 0,
-      contratos: 0,
-      contratos_2plus: 0,
-      sem_historico: 0,
-      com_historico: 0,
-      set: 0,
-      out: 0,
-      nov: 0,
-      texto: "",
-    },
+    resumo: null,
     ofensor_fechamento: [],
     ofensor_pai: [],
     ofensor_atendeu: [],

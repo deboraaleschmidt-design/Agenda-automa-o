@@ -89,6 +89,7 @@ export default function RetornosView({
   );
   const isTotal = mes.trim().toUpperCase() === "TOTAL";
   const r = data?.resumo;
+  const semFonte = !data || data.status !== "ok";
 
   return (
     <div>
@@ -153,13 +154,19 @@ export default function RetornosView({
         <article className="kpi kpi-hero reveal">
           <div className="kpi-label">Retornos</div>
           <div className="kpi-value">
-            {isTotal ? r?.total_retornos ?? "—" : com.length + sem.length}
+            {semFonte
+              ? "—"
+              : isTotal
+                ? r?.total_retornos ?? "—"
+                : com.length + sem.length}
           </div>
         </article>
         <article className="kpi reveal">
           <div className="kpi-label">Contratos</div>
           <div className="kpi-value">
-            {isTotal
+            {semFonte
+              ? "—"
+              : isTotal
               ? r?.contratos ?? "—"
               : new Set([...com, ...sem].map((l) => l.contrato)).size}
           </div>
@@ -167,13 +174,13 @@ export default function RetornosView({
         <article className="kpi reveal">
           <div className="kpi-label">Com histórico TCI</div>
           <div className="kpi-value">
-            {isTotal ? r?.com_historico ?? "—" : com.length}
+            {semFonte ? "—" : isTotal ? r?.com_historico ?? "—" : com.length}
           </div>
         </article>
         <article className="kpi reveal">
           <div className="kpi-label">Sem histórico TCI</div>
           <div className="kpi-value">
-            {isTotal ? r?.sem_historico ?? "—" : sem.length}
+            {semFonte ? "—" : isTotal ? r?.sem_historico ?? "—" : sem.length}
           </div>
         </article>
       </section>

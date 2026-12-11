@@ -48,8 +48,11 @@ import {
   type MesTechBundle,
 } from "../src/lib/iat-resumo";
 import {
+  emptyRetornosPayload,
   mesesFromRetornos,
+  mesOfRetorno,
   parseRetornosSheet,
+  ymFromMesAbrev,
 } from "../src/lib/retornos-parse";
 
 test("periodo: normalizeMesParam, daysInMonth (28-31) e monthDaysWithWeekday", () => {
@@ -315,6 +318,97 @@ test("retornos-parse: acumulado e meses_disponiveis dinâmicos", () => {
   assert.equal(r.sem_historico.length, 1);
   const meses = mesesFromRetornos([...r.com_historico, ...r.sem_historico]);
   assert.deepEqual(meses, ["2026-11", "2026-12"]);
+});
+
+function retornosLayoutNovo(detalhe: string[][]): unknown[][] {
+  return [
+    ["T.ESTRATÉGICO · RETORNOS · DADOS ATÉ 10/12"],
+    ["MÊS ▸", "dez./2026", "Escolha o mês na lista amarela"],
+    ["DEZ/2026 · 3 retornos · 1 em garantia (até 30 dias) · 1 acima de 30 dias · 1 sem dados"],
+    ["Garantia = retorno até 30 dias depois do PAI."],
+    [],
+    ["1 · OFENSOR DO MÊS"],
+    ["Técnico PAI", "Retornos", "Contratos"],
+    ["ANA", "1", "1"],
+    [],
+    ["DETALHE DE CADA RETORNO · todos os meses"],
+    [
+      "Técnico do PAI", "Técnico que atendeu", "Nº do retorno", "Fechamento do retorno (cód. + descrição)",
+      "Contrato", "Data do PAI", "Tipo do PAI", "Data / hora do atendimento", "Dias PAI → atendimento",
+      "Situação", "Mês do retorno", "Status do retorno", "Retornos no contrato", "Mesmo técnico do PAI?",
+      "Motivo (texto da fonte)", "Outros códigos de baixa", "Observação", "Nº WO do PAI", "Nº WO do retorno",
+      "Data de abertura", "PAI · OS executada", "PAI · fechamento",
+    ],
+    ...detalhe,
+  ];
+}
+
+test("retornos-parse: layout novo (cabeçalho por nome, Situação, Mês do retorno)", () => {
+  const linha = (tecPai: string, contrato: string, situacao: string, mes: string, atend: string) => [
+    tecPai, "BRUNO", "1", "536 - RECONFIGURADO ROTEADOR", contrato, "01/11/2026", "Instalacao",
+    atend, "5", situacao, mes, "concluído", "1", "NÃO", "", "—", "obs", "W1", "W2", "01/12/26 10:00",
+    "1 - ADESAO", "409 - SERVICO CONCLUIDO",
+  ];
+  const rows = retornosLayoutNovo([
+    linha("ANA", "111", "GARANTIA", "DEZ/2026", "02/12/2026 · 10:00 – 11:00"),
+    linha("CARLA", "222", ">30 DIAS", "DEZ/2026", "05/12/2026 · 10:00 – 11:00"),
+    linha("—", "222", "SEM DADOS", "DEZ/2026", "06/12/2026 · 10:00 – 11:00"),
+    linha("ANA", "333", "GARANTIA", "NOV/2026", "30/11/2026 · 10:00 – 11:00"),
+  ]);
+  const r = parseRetornosSheet(rows);
+  assert.equal(r.layout, "novo");
+  assert.equal(r.com_historico.length, 3);
+  assert.equal(r.sem_historico.length, 1);
+  assert.equal(r.sem_historico[0].situacao, "SEM DADOS");
+  assert.ok(r.com_historico.some((l) => l.situacao === ">30 DIAS"));
+  const ana = r.com_historico[0];
+  assert.equal(ana.tecnico_pai, "ANA");
+  assert.equal(ana.tecnico_atendeu, "BRUNO");
+  assert.equal(ana.contrato, "111");
+  assert.equal(ana.fechamento, "536 - RECONFIGURADO ROTEADOR");
+  assert.equal(ana.pai_codigos, "1 - ADESAO");
+  assert.equal(ana.pai_fechamento, "409 - SERVICO CONCLUIDO");
+  assert.equal(ana.mes_retorno, "2026-12");
+
+  const todas = [...r.com_historico, ...r.sem_historico];
+  assert.deepEqual(mesesFromRetornos(todas), ["2026-11", "2026-12"]);
+  const dez = todas.filter((l) => mesOfRetorno(l) === "2026-12");
+  assert.equal(dez.length, 3);
+
+  assert.ok(r.resumo);
+  assert.equal(r.resumo.total_retornos, 4);
+  assert.equal(r.resumo.contratos, 3);
+  assert.equal(r.resumo.contratos_2plus, 1);
+  assert.equal(r.resumo.sem_historico, 1);
+  assert.equal(r.resumo.com_historico, 3);
+  assert.equal(r.resumo.nov, 1);
+  assert.match(r.resumo.texto, /^DEZ\/2026 · 3 retornos/);
+
+  assert.ok(!r.periodo_nota.includes("▸"));
+  assert.match(r.periodo_nota, /^Garantia/);
+  assert.ok(!JSON.stringify(r).includes("Claro"));
+});
+
+test("retornos-parse: «Mês do retorno» abreviado → YYYY-MM", () => {
+  assert.equal(ymFromMesAbrev("DEZ/2026"), "2026-12");
+  assert.equal(ymFromMesAbrev("set/2026"), "2026-09");
+  assert.equal(ymFromMesAbrev("—"), null);
+});
+
+test("retornos-parse: cabeçalho ausente → sem dados (sem 0 inventado)", () => {
+  const rows: unknown[][] = [
+    ["T.ESTRATÉGICO · RETORNOS"],
+    ["MÊS ▸", "dez./2026"],
+    ["DEZ/2026 · 19 retornos"],
+    ["Técnico X", "Outra coisa"],
+  ];
+  const r = parseRetornosSheet(rows);
+  assert.equal(r.layout, null);
+  assert.equal(r.resumo, null);
+  assert.equal(r.periodo_nota, "");
+  assert.equal(r.com_historico.length + r.sem_historico.length, 0);
+  const vazio = emptyRetornosPayload("x");
+  assert.equal(vazio.resumo, null);
 });
 
 test("iat-resumo: faróis, dedupe, parcial, desligados e sem 0 inventado", () => {
