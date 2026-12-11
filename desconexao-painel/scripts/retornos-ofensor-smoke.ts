@@ -69,12 +69,12 @@ async function main() {
   const all = [...ret.com_historico, ...ret.sem_historico];
 
   assert(
-    all.length === ret.resumo.total_retornos,
-    `TOTAL linhas (${all.length}) === resumo (${ret.resumo.total_retornos})`,
+    all.length === ret.resumo?.total_retornos,
+    `TOTAL linhas (${all.length}) === resumo (${ret.resumo?.total_retornos})`,
   );
   assert(
-    ret.sem_historico.length === ret.resumo.sem_historico,
-    `TOTAL sem_historico (${ret.sem_historico.length}) === resumo (${ret.resumo.sem_historico})`,
+    ret.sem_historico.length === ret.resumo?.sem_historico,
+    `TOTAL sem_historico (${ret.sem_historico.length}) === resumo (${ret.resumo?.sem_historico})`,
   );
 
   const nov = all.filter((l) => {
@@ -82,8 +82,8 @@ async function main() {
     return ym ? ymMatchesPeriodo(ym, "2026-11") : false;
   });
   assert(
-    nov.length === ret.resumo.nov,
-    `NOV linhas (${nov.length}) === resumo NOV (${ret.resumo.nov})`,
+    nov.length === ret.resumo?.nov,
+    `NOV linhas (${nov.length}) === resumo NOV (${ret.resumo?.nov})`,
   );
 
   const ofNov = buildOfensorResumo(nov);
