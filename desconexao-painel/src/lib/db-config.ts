@@ -4,11 +4,7 @@
  * Sem fallback hardcoded de host/credencial.
  */
 
-export type DbEnv = {
-  EXTERNAL_DATABASE_URL?: string;
-  DATABASE_URL?: string;
-  DATABASE_URL_UNPOOLED?: string;
-};
+export type DbEnv = Record<string, string | undefined>;
 
 export function resolveDatabaseUrl(env: DbEnv = process.env): string {
   const external = env.EXTERNAL_DATABASE_URL?.trim() ?? "";
