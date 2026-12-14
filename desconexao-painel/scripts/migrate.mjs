@@ -1,7 +1,38 @@
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 
-const url = process.env.DATABASE_URL?.trim() ?? "";
+/**
+ * Prefer EXTERNAL_DATABASE_URL (Neon) → DATABASE_URL (plataforma).
+ * DDL usa host sem "-pooler" (DATABASE_URL_UNPOOLED ou derivado).
+ */
+function resolveDatabaseUrl() {
+  const external = process.env.EXTERNAL_DATABASE_URL?.trim() ?? "";
+  if (external) return external;
+  return process.env.DATABASE_URL?.trim() ?? "";
+}
+
+function toUnpooledConnectionString(url) {
+  const raw = url.trim();
+  if (!raw) return raw;
+  try {
+    const u = new URL(raw);
+    if (u.hostname.includes("-pooler.")) {
+      u.hostname = u.hostname.replace("-pooler.", ".");
+    }
+    return u.toString();
+  } catch {
+    return raw.replace(/-pooler\./g, ".");
+  }
+}
+
+function resolveMigrationUrl() {
+  const unpooled = process.env.DATABASE_URL_UNPOOLED?.trim() ?? "";
+  if (unpooled) return unpooled;
+  const chosen = resolveDatabaseUrl();
+  return chosen ? toUnpooledConnectionString(chosen) : "";
+}
+
+const url = resolveDatabaseUrl();
 const files = (await readdir("migrations").catch(() => []))
   .filter((f) => f.endsWith(".sql"))
   .sort();
@@ -10,12 +41,19 @@ if (url === "" || files.length === 0) {
   process.exit(0);
 }
 
-const connectionString = process.env.DATABASE_URL_UNPOOLED?.trim() || url;
+const connectionString = resolveMigrationUrl();
+const useNeonSsl =
+  Boolean(process.env.EXTERNAL_DATABASE_URL?.trim()) ||
+  /neon\.tech/i.test(connectionString);
 
 async function connectWithRetry(attempts = 6) {
   let lastError;
   for (let i = 1; i <= attempts; i++) {
-    const client = new pg.Client({ connectionString, connectionTimeoutMillis: 15_000 });
+    const client = new pg.Client({
+      connectionString,
+      connectionTimeoutMillis: 15_000,
+      ...(useNeonSsl ? { ssl: { rejectUnauthorized: true } } : {}),
+    });
     try {
       await client.connect();
       return client;
