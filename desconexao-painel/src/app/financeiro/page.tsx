@@ -9,7 +9,7 @@ import type {
   FinancePayload,
   FinanceSegmento,
 } from "../../lib/finance-parse";
-import { downloadCsv, rowsToCsv } from "../../lib/export-csv";
+import { downloadCsv, financeiroToCsv } from "../../lib/export-csv";
 import { labelPeriodo, normalizeMesParam } from "../../lib/periodo";
 
 function moneyBr(n: number | null | undefined): string {
@@ -173,27 +173,9 @@ function FinanceiroInner() {
               type="button"
               disabled={!data}
               onClick={() => {
-                const lines = data?.atividades || [];
-                const csv = rowsToCsv(
-                  [
-                    "segmento",
-                    "codigo",
-                    "descricao",
-                    "quantidade",
-                    "preco_unitario",
-                    "valor",
-                    "sem_preco",
-                  ],
-                  lines.map((l) => [
-                    l.segmento,
-                    l.codigo,
-                    l.descricao,
-                    l.quantidade,
-                    l.preco_unitario ?? "",
-                    l.valor ?? "",
-                    l.sem_preco ? "sim" : "",
-                  ]),
-                );
+                const csv = financeiroToCsv(data?.atividades || [], {
+                  totalGeral: segmento === "todos",
+                });
                 downloadCsv(`financeiro-${segmento}-${mes}.csv`, csv);
               }}
             >
