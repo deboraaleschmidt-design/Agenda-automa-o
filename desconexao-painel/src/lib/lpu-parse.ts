@@ -297,6 +297,27 @@ export type IatPricedOs = {
 };
 
 /**
+ * Fechamento mensal para faturar é SEM retorno de credenciada (TOA 69 → LPU 7,9).
+ * Retornos são só acompanhamento (abas Retornos/Resumo), nunca faturamento.
+ * Identifica por TOA 69, código LPU 7,9 ou descrição «RETORNO DE CREDENCIADA».
+ */
+export function isDescontoRetornoCredenciada(l: {
+  toaCode?: number | null;
+  codigo?: string | null;
+  descricao?: string | null;
+}): boolean {
+  if (l.toaCode === 69) return true;
+  if (String(l.codigo ?? "").trim().replace(".", ",") === "7,9") return true;
+  return /RETORNO\s+DE\s+CREDENCIADA/.test(fold(l.descricao));
+}
+
+export function semRetornoCredenciada<
+  T extends { toaCode?: number | null; codigo?: string | null; descricao?: string | null },
+>(linhas: T[]): T[] {
+  return linhas.filter((l) => !isDescontoRetornoCredenciada(l));
+}
+
+/**
  * Precifica lista de Tipo O.S de um contrato (ordem = 1ª deslocamento, demais agregada).
  * Regras Debora 17/11: casa/apto no complemento; 43 na adesão 1/51 (absorvida — não empilha 2,3);
  * 43 sozinha = Acesso Virtua 2,4/2,5; 45 na mudança 12/54 → 4,9; chip 208→13,1; retorno 69→−81,66.

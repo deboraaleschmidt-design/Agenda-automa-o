@@ -1,4 +1,5 @@
 /** Exportação cliente da visão tratada (CSV). Sem credenciais; só o que já está na tela. */
+import { semRetornoCredenciada } from "./lpu-parse";
 
 function esc(cell: unknown): string {
   const s = String(cell ?? "");
@@ -89,9 +90,10 @@ function inteiroBr(n: number): string {
  * só quando `totalGeral` é verdadeiro (setor TODOS).
  */
 export function financeiroToCsv(
-  linhas: FinanceiroCsvLinha[],
+  todasLinhas: FinanceiroCsvLinha[],
   opts: { totalGeral?: boolean } = {},
 ): string {
+  const linhas = semRetornoCredenciada(todasLinhas);
   const out: string[] = [FINANCEIRO_HEADERS.map(escBr).join(";")];
   let totQtd = 0;
   let totValor = 0;

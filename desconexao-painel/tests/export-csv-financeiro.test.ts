@@ -60,15 +60,15 @@ test("financeiro csv: desconto negativo entra no subtotal e segue numérico", ()
   const csv = financeiroToCsv([
     L({ quantidade: 10, preco_unitario: 100, valor: 1000 }),
     L({
-      codigo: "7,9",
-      descricao: "DESCONTO – RETORNO DE CREDENCIADA",
+      codigo: "9,1",
+      descricao: "DESCONTO PROMOCIONAL",
       quantidade: 2,
       preco_unitario: -244.98,
       valor: -489.96,
     }),
   ]);
   const lines = csv.split("\r\n");
-  assert.equal(lines[2], "IAT;7,9;DESCONTO – RETORNO DE CREDENCIADA;2;-244,98;-489,96");
+  assert.equal(lines[2], "IAT;9,1;DESCONTO PROMOCIONAL;2;-244,98;-489,96");
   assert.equal(lines[3], "Subtotal IAT;;;12;;510,04");
 });
 
@@ -120,4 +120,30 @@ test("numeroBr: arredonda a centavos, sem -0,00", () => {
 
 test("rowsToCsv (Retornos) permanece com vírgula e \\n", () => {
   assert.equal(rowsToCsv(["a", "b"], [["x,y", 1.5]]), 'a,b\n"x,y",1.5');
+});
+
+test("financeiro csv: retorno de credenciada (7,9) fica fora das linhas, subtotal e Total geral", () => {
+  const linhas = [
+    L({ quantidade: 1, preco_unitario: 114741.93, valor: 114741.93 }),
+    L({
+      codigo: "7,9",
+      descricao: "DESCONTO – RETORNO DE CREDENCIADA INSTALACAO E SERVICOS",
+      quantidade: 6,
+      preco_unitario: -81.66,
+      valor: -489.96,
+    }),
+  ];
+  const csv = financeiroToCsv(linhas, { totalGeral: true });
+  assert.ok(!/RETORNO DE CREDENCIADA/i.test(csv));
+  assert.ok(!csv.includes("7,9;"));
+  const lines = csv.split("\r\n");
+  assert.equal(lines[2], "Subtotal IAT;;;1;;114741,93");
+  assert.equal(lines[3], "Total geral;;;1;;114741,93");
+});
+
+test("financeiro csv: só retorno de credenciada → segmento sem bloco", () => {
+  const csv = financeiroToCsv([
+    L({ codigo: "7,9", descricao: "retorno de credenciada", quantidade: 1, preco_unitario: -81.66, valor: -81.66 }),
+  ]);
+  assert.equal(csv, "Segmento;Código LPU;Descrição;Quantidade;Preço unitário;Valor\r\n");
 });

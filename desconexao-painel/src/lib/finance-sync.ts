@@ -31,6 +31,7 @@ import {
   parseLpuTelemont1,
   precoDesconexaoPorServico,
   priceIatOsList,
+  semRetornoCredenciada,
   type LpuItem,
 } from "./lpu-parse";
 import { mergeNeutraSheetRows } from "./neutra-merge";
@@ -328,7 +329,7 @@ function buildIatAtividades(
       continue;
     }
 
-    for (const line of priced) {
+    for (const line of semRetornoCredenciada(priced)) {
       if (line.sem_preco) {
         semMatch += 1;
         const motivo = line.motivo_sem || `TOA ${line.toaCode} sem preço`;
